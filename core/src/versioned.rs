@@ -1,29 +1,38 @@
-//! Runtime wire-version selection against a root formula's static version table.
+//! Runtime version selection using generated compatibility comparisons.
 //!
-//! Bare functions take the wire version explicitly. Packet functions encode a
-//! four-byte little-endian version followed by an address-width payload length
-//! and the bare payload. Every address in the payload is payload-relative.
-
-use core::{convert::Infallible, fmt};
+//! Bare functions accept a version supplied by the surrounding protocol.
+//! Packet functions store `[u32 LE version][SIZE_BYTES LE payload length][payload]`.
+//! All entry points use the ordinary formula encoding; payload addresses are
+//! relative to the payload's first byte.
 
 use crate::{
-    CompatibilityError, Deserialize, DeserializeError, Formula, Schema, Serialize, SizeBound,
-    advanced::BufferExhausted, layout, schema, verify_compatibility,
+    Deserialize, DeserializeError, Formula, Serialize, SizeBound, advanced::BufferExhausted,
 };
+use core::{convert::Infallible, fmt};
 
-/// Failure to select a declared wire contract, validate a frame, or run a codec.
+/// Version acceptance generated from the formula's compatibility declarations.
+///
+/// Returns the exact historical revision for an accepted older version, or
+/// `LOCAL` for the local revision and accepted future versions. Implementations
+/// must reject every other version. Compatibility is verified from source, not
+/// by inspecting a runtime description of the formula.
+pub trait VersionedFormula<const LOCAL: u32>: Formula<LOCAL> {
+    fn compatible_version(wire_version: u32) -> Option<u32>;
+}
+
+/// Failure to select a version, validate a frame, or run its codec.
 #[derive(Clone, Copy, Debug)]
 pub enum VersionError<E> {
-    UnknownVersion(u32),
-    DuplicateVersion(u32),
-    MissingLocalVersion(u32),
-    InvalidSchema,
-    UnsupportedSizeBytes(usize),
-    Incompatible {
+    UndeclaredCompatibility {
         local_version: u32,
         wire_version: u32,
-        reason: CompatibilityError,
     },
+    RelabeledVersion {
+        local_version: u32,
+        wire_version: u32,
+    },
+    UnknownVersion(u32),
+    UnsupportedSizeBytes(usize),
     LengthOverflow,
     PayloadLength {
         expected: usize,
@@ -39,32 +48,29 @@ pub enum VersionError<E> {
 impl<E: fmt::Display> fmt::Display for VersionError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownVersion(v) => write!(f, "wire version {v} is not declared"),
-            Self::DuplicateVersion(v) => write!(f, "version {v} is declared more than once"),
-            Self::MissingLocalVersion(v) => {
-                write!(f, "local version {v} is absent from the version table")
-            }
-            Self::InvalidSchema => {
-                f.write_str("local schema does not match its version-table declaration")
-            }
-            Self::UnsupportedSizeBytes(w) => write!(f, "unsupported address/length width: {w}"),
-            Self::Incompatible {
+            Self::UndeclaredCompatibility {
                 local_version,
                 wire_version,
-                reason,
             } => write!(
                 f,
-                "local version {local_version} and wire version {wire_version} are incompatible: {reason}"
+                "compatibility between local version {local_version} and wire version {wire_version} is not declared"
             ),
+            Self::RelabeledVersion {
+                local_version,
+                wire_version,
+            } => write!(
+                f,
+                "cannot label local version {local_version} bytes as version {wire_version}"
+            ),
+            Self::UnknownVersion(v) => write!(f, "wire version {v} has no available decoder"),
+            Self::UnsupportedSizeBytes(w) => write!(f, "unsupported address/length width: {w}"),
             Self::LengthOverflow => {
                 f.write_str("packet length exceeds the selected width or platform capacity")
             }
-            Self::PayloadLength { expected, actual } => {
-                write!(
-                    f,
-                    "formula requires {expected} payload bytes; received {actual}"
-                )
-            }
+            Self::PayloadLength { expected, actual } => write!(
+                f,
+                "formula requires {expected} payload bytes; received {actual}"
+            ),
             Self::Truncated { needed, available } => {
                 write!(f, "packet needs {needed} bytes; only {available} available")
             }
@@ -72,7 +78,6 @@ impl<E: fmt::Display> fmt::Display for VersionError<E> {
         }
     }
 }
-
 impl<E: fmt::Debug + fmt::Display> core::error::Error for VersionError<E> {}
 
 fn validate_width<E>(width: usize) -> Result<(), VersionError<E>> {
@@ -83,67 +88,74 @@ fn validate_width<E>(width: usize) -> Result<(), VersionError<E>> {
     }
 }
 
-fn select<F: Formula<LOCAL_VERSION> + ?Sized, const LOCAL_VERSION: u32, E>(
-    wire_version: u32,
-) -> Result<(&'static Schema, &'static Schema), VersionError<E>> {
-    let local = schema::<F, LOCAL_VERSION>();
-    if local.version != LOCAL_VERSION {
-        return Err(VersionError::InvalidSchema);
+fn accepted<F: VersionedFormula<V> + ?Sized, const V: u32, E>(
+    wire: u32,
+) -> Result<u32, VersionError<E>> {
+    let selected = F::compatible_version(wire);
+    if selected == Some(wire.min(V)) {
+        Ok(wire.min(V))
+    } else {
+        Err(VersionError::UndeclaredCompatibility {
+            local_version: V,
+            wire_version: wire,
+        })
     }
-    let mut found_local = false;
-    let mut wire = None;
-    for (index, resolve) in F::VERSIONS.iter().enumerate() {
-        let candidate = resolve();
-        if F::VERSIONS[..index]
-            .iter()
-            .any(|other| other().version == candidate.version)
-        {
-            return Err(VersionError::DuplicateVersion(candidate.version));
-        }
-        if candidate.version == LOCAL_VERSION {
-            found_local = true;
-        }
-        if candidate.version == wire_version {
-            wire = Some(if wire_version == LOCAL_VERSION {
-                local
-            } else {
-                candidate
-            });
-        }
-    }
-    if !found_local {
-        return Err(VersionError::MissingLocalVersion(LOCAL_VERSION));
-    }
-    Ok((
-        local,
-        wire.ok_or(VersionError::UnknownVersion(wire_version))?,
-    ))
 }
 
-fn validate<
-    F: Formula<LOCAL_VERSION> + ?Sized,
-    const SIZE_BYTES: usize,
-    const LOCAL_VERSION: u32,
-    E,
->(
-    wire_version: u32,
-    writing: bool,
-) -> Result<(), VersionError<E>> {
-    validate_width(SIZE_BYTES)?;
-    let (local, wire) = select::<F, LOCAL_VERSION, E>(wire_version)?;
-    if wire_version == LOCAL_VERSION {
-        return Ok(());
-    }
-    let (reader, writer) = if writing {
-        (wire, local)
+fn writing<const V: u32, E>(wire: u32, width: usize) -> Result<(), VersionError<E>> {
+    validate_width(width)?;
+    if wire == V {
+        Ok(())
     } else {
-        (local, wire)
-    };
-    verify_compatibility(reader, writer, SIZE_BYTES).map_err(|reason| VersionError::Incompatible {
-        local_version: LOCAL_VERSION,
-        wire_version,
-        reason,
-    })
+        Err(VersionError::RelabeledVersion {
+            local_version: V,
+            wire_version: wire,
+        })
+    }
+}
+
+/// Check the known exact size of a selected historical payload.
+#[doc(hidden)]
+pub fn validate_payload_length<F: Formula<V> + ?Sized, const W: usize, const V: u32>(
+    input: &[u8],
+) -> Result<(), VersionError<DeserializeError>> {
+    validate_width(W)?;
+    with_size_bytes!(WIDTH = W => {{
+        let exact = |bound| match bound { SizeBound::Exact(n) => Some(n), SizeBound::Bounded(0) => Some(0), _ => None };
+        if let (Some(stack), Some(heap)) = (exact(crate::stack_size_versioned::<F, WIDTH, V>()), exact(crate::heap_size_versioned::<F, WIDTH, V>())) {
+            let expected = stack.checked_add(heap).ok_or(VersionError::LengthOverflow)?;
+            if input.len() != expected { return Err(VersionError::PayloadLength { expected, actual: input.len() }); }
+        }
+        Ok(())
+    }} else { Err(VersionError::UnsupportedSizeBytes(W)) })
+}
+
+/// Validate version acceptance before a generated historical dispatch.
+#[doc(hidden)]
+pub fn validate_backward_payload<F: VersionedFormula<V> + ?Sized, const W: usize, const V: u32>(
+    wire: u32,
+    _input: &[u8],
+) -> Result<(), VersionError<DeserializeError>> {
+    validate_width(W)?;
+    accepted::<F, V, _>(wire)?;
+    if wire > V {
+        return Err(VersionError::UndeclaredCompatibility {
+            local_version: V,
+            wire_version: wire,
+        });
+    }
+    Ok(())
+}
+
+/// Decode an accepted historical revision into the same local object type.
+/// Implementations dispatch to that revision's exact `Deserialize` implementation.
+pub trait BackwardDeserialize<'de, F: Formula<LOCAL> + ?Sized, const LOCAL: u32>:
+    Deserialize<'de, F, LOCAL> + Sized
+{
+    fn deserialize_backward<const SIZE_BYTES: usize>(
+        wire_version: u32,
+        input: &'de [u8],
+    ) -> Result<Self, VersionError<DeserializeError>>;
 }
 
 fn encode<F: Formula<V> + ?Sized, T: Serialize<F, V>, const V: u32>(
@@ -151,109 +163,88 @@ fn encode<F: Formula<V> + ?Sized, T: Serialize<F, V>, const V: u32>(
     output: &mut [u8],
     width: usize,
 ) -> Result<usize, VersionError<BufferExhausted>> {
-    with_size_bytes!(WIDTH = width => {
-        crate::serialize::serialize_at_version::<F, T, WIDTH, V>(value, output).map_err(VersionError::Codec)
-    } else { Err(VersionError::UnsupportedSizeBytes(width)) })
+    with_size_bytes!(WIDTH = width => { crate::serialize::serialize_at_version::<F,T,WIDTH,V>(value,output).map_err(VersionError::Codec) } else { Err(VersionError::UnsupportedSizeBytes(width)) })
 }
-
 fn size<F: Formula<V> + ?Sized, T: Serialize<F, V>, const V: u32, E>(
     value: &T,
     width: usize,
 ) -> Result<usize, VersionError<E>> {
-    with_size_bytes!(WIDTH = width => {
-        Ok(crate::serialize::serialized_size_at_version::<F, T, WIDTH, V>(value))
-    } else { Err(VersionError::UnsupportedSizeBytes(width)) })
+    with_size_bytes!(WIDTH = width => { Ok(crate::serialize::serialized_size_at_version::<F,T,WIDTH,V>(value)) } else { Err(VersionError::UnsupportedSizeBytes(width)) })
 }
-
-fn validate_payload_length<F: Formula<V> + ?Sized, const V: u32, E>(
-    actual: usize,
-    width: usize,
-) -> Result<(), VersionError<E>> {
-    let layout = layout::<F, V>(width).ok_or(VersionError::UnsupportedSizeBytes(width))?;
-    let exact = |bound| match bound {
-        SizeBound::Exact(n) => Some(n),
-        SizeBound::Bounded(0) => Some(0),
-        _ => None,
-    };
-    if let (Some(stack), Some(heap)) = (exact(layout.stack), exact(layout.heap)) {
-        let expected = stack
-            .checked_add(heap)
-            .ok_or(VersionError::LengthOverflow)?;
-        if actual != expected {
-            return Err(VersionError::PayloadLength { expected, actual });
-        }
+fn decode_local<
+    'de,
+    F: Formula<V> + ?Sized,
+    T: Deserialize<'de, F, V>,
+    const W: usize,
+    const V: u32,
+>(
+    input: &'de [u8],
+    exact: bool,
+) -> Result<T, VersionError<DeserializeError>> {
+    validate_width(W)?;
+    if exact {
+        validate_payload_length::<F, W, V>(input)?;
     }
-    Ok(())
+    with_size_bytes!(WIDTH = W => { crate::deserialize::deserialize_at_version::<F,T,WIDTH,V>(input).map_err(VersionError::Codec) } else { Err(VersionError::UnsupportedSizeBytes(W)) })
 }
 
-/// Serialize for a declared runtime wire version, using the local codec only
-/// when its entire declared value domain is accepted by the target version.
-/// Compatibility is checked before output is touched. No migration is performed.
-pub fn serialize_versioned<F, T, const SIZE_BYTES: usize, const LOCAL_VERSION: u32>(
+/// Serialize the local revision, rejecting an incorrect externally supplied tag.
+pub fn serialize_versioned<F, T, const W: usize, const V: u32>(
     value: &T,
     wire_version: u32,
     output: &mut [u8],
 ) -> Result<usize, VersionError<BufferExhausted>>
 where
-    F: Formula<LOCAL_VERSION> + ?Sized,
-    T: Serialize<F, LOCAL_VERSION>,
+    F: VersionedFormula<V> + ?Sized,
+    T: Serialize<F, V>,
 {
-    validate::<F, SIZE_BYTES, LOCAL_VERSION, _>(wire_version, true)?;
-    encode::<F, T, LOCAL_VERSION>(value, output, SIZE_BYTES)
+    writing::<V, _>(wire_version, W)?;
+    accepted::<F, V, _>(V)?;
+    encode::<F, T, V>(value, output, W)
 }
-
-/// Size of a bare payload after runtime version validation.
-pub fn serialized_size_versioned<F, T, const SIZE_BYTES: usize, const LOCAL_VERSION: u32>(
+/// Size of the local payload with an externally supplied version tag.
+pub fn serialized_size_versioned<F, T, const W: usize, const V: u32>(
     value: &T,
     wire_version: u32,
 ) -> Result<usize, VersionError<Infallible>>
 where
-    F: Formula<LOCAL_VERSION> + ?Sized,
-    T: Serialize<F, LOCAL_VERSION>,
+    F: VersionedFormula<V> + ?Sized,
+    T: Serialize<F, V>,
 {
-    validate::<F, SIZE_BYTES, LOCAL_VERSION, _>(wire_version, true)?;
-    size::<F, T, LOCAL_VERSION, _>(value, SIZE_BYTES)
+    writing::<V, _>(wire_version, W)?;
+    accepted::<F, V, _>(V)?;
+    size::<F, T, V, _>(value, W)
 }
-
-/// Deserialize a bare payload whose runtime wire version is known externally.
-pub fn deserialize_versioned<'de, F, T, const SIZE_BYTES: usize, const LOCAL_VERSION: u32>(
+/// Decode a bare payload whose actual version is supplied by the protocol.
+pub fn deserialize_versioned<'de, F, T, const W: usize, const V: u32>(
     input: &'de [u8],
     wire_version: u32,
 ) -> Result<T, VersionError<DeserializeError>>
 where
-    F: Formula<LOCAL_VERSION> + ?Sized,
-    T: Deserialize<'de, F, LOCAL_VERSION>,
+    F: VersionedFormula<V> + ?Sized,
+    T: BackwardDeserialize<'de, F, V>,
 {
-    validate::<F, SIZE_BYTES, LOCAL_VERSION, _>(wire_version, false)?;
-    validate_payload_length::<F, LOCAL_VERSION, _>(input.len(), SIZE_BYTES)?;
-    with_size_bytes!(WIDTH = SIZE_BYTES => {
-        crate::deserialize::deserialize_at_version::<F, T, WIDTH, LOCAL_VERSION>(input).map_err(VersionError::Codec)
-    } else { Err(VersionError::UnsupportedSizeBytes(SIZE_BYTES)) })
+    validate_width(W)?;
+    accepted::<F, V, _>(wire_version)?;
+    if wire_version < V {
+        T::deserialize_backward::<W>(wire_version, input)
+    } else {
+        decode_local::<F, T, W, V>(input, wire_version == V)
+    }
 }
-
-/// Validate the wire version before modifying the destination.
-pub fn deserialize_in_place_versioned<
-    'de,
-    F,
-    T,
-    const SIZE_BYTES: usize,
-    const LOCAL_VERSION: u32,
->(
+/// Decode completely before replacing the destination.
+pub fn deserialize_in_place_versioned<'de, F, T, const W: usize, const V: u32>(
     place: &mut T,
     input: &'de [u8],
     wire_version: u32,
 ) -> Result<(), VersionError<DeserializeError>>
 where
-    F: Formula<LOCAL_VERSION> + ?Sized,
-    T: Deserialize<'de, F, LOCAL_VERSION> + ?Sized,
+    F: VersionedFormula<V> + ?Sized,
+    T: BackwardDeserialize<'de, F, V>,
 {
-    validate::<F, SIZE_BYTES, LOCAL_VERSION, _>(wire_version, false)?;
-    validate_payload_length::<F, LOCAL_VERSION, _>(input.len(), SIZE_BYTES)?;
-    with_size_bytes!(WIDTH = SIZE_BYTES => {
-        crate::deserialize::deserialize_in_place_at_version::<F, T, WIDTH, LOCAL_VERSION>(place, input).map_err(VersionError::Codec)
-    } else { Err(VersionError::UnsupportedSizeBytes(SIZE_BYTES)) })
+    *place = deserialize_versioned::<F, T, W, V>(input, wire_version)?;
+    Ok(())
 }
-
 fn frame_size<E>(payload: usize, width: usize) -> Result<usize, VersionError<E>> {
     validate_width(width)?;
     if width < 16 && (payload as u128) >= (1u128 << (width * 8)) {
@@ -263,51 +254,51 @@ fn frame_size<E>(payload: usize, width: usize) -> Result<usize, VersionError<E>>
         .checked_add(4 + width)
         .ok_or(VersionError::LengthOverflow)
 }
-
-/// Size of a framed payload, including the version and length prefix.
-pub fn pack_size_versioned<F, T, const SIZE_BYTES: usize, const LOCAL_VERSION: u32>(
+/// Size of a versioned packet containing the local revision's ordinary payload.
+pub fn pack_size_versioned<F, T, const W: usize, const V: u32>(
     value: &T,
     wire_version: u32,
 ) -> Result<usize, VersionError<Infallible>>
 where
-    F: Formula<LOCAL_VERSION> + ?Sized,
-    T: Serialize<F, LOCAL_VERSION>,
+    F: VersionedFormula<V> + ?Sized,
+    T: Serialize<F, V>,
 {
-    validate::<F, SIZE_BYTES, LOCAL_VERSION, _>(wire_version, true)?;
-    let payload = size::<F, T, LOCAL_VERSION, _>(value, SIZE_BYTES)?;
-    frame_size(payload, SIZE_BYTES)
+    writing::<V, _>(wire_version, W)?;
+    accepted::<F, V, _>(V)?;
+    frame_size(size::<F, T, V, _>(value, W)?, W)
 }
-
-/// Write `[u32 LE version][SIZE_BYTES LE payload length][bare payload]`.
-/// Addresses inside the payload are relative to its own first byte.
-pub fn pack_versioned<F, T, const SIZE_BYTES: usize, const LOCAL_VERSION: u32>(
+/// Write `[u32 LE actual version][W bytes LE payload length][ordinary payload]`.
+pub fn pack_versioned<F, T, const W: usize, const V: u32>(
     value: &T,
     wire_version: u32,
     output: &mut [u8],
 ) -> Result<usize, VersionError<BufferExhausted>>
 where
-    F: Formula<LOCAL_VERSION> + ?Sized,
-    T: Serialize<F, LOCAL_VERSION>,
+    F: VersionedFormula<V> + ?Sized,
+    T: Serialize<F, V>,
 {
-    validate::<F, SIZE_BYTES, LOCAL_VERSION, _>(wire_version, true)?;
-    let payload = size::<F, T, LOCAL_VERSION, _>(value, SIZE_BYTES)?;
-    let total = frame_size(payload, SIZE_BYTES)?;
+    writing::<V, _>(wire_version, W)?;
+    accepted::<F, V, _>(V)?;
+    let payload = size::<F, T, V, _>(value, W)?;
+    let total = frame_size(payload, W)?;
     if output.len() < total {
         return Err(VersionError::Codec(BufferExhausted));
     }
-    let header = 4 + SIZE_BYTES;
-    let written = encode::<F, T, LOCAL_VERSION>(value, &mut output[header..total], SIZE_BYTES)?;
+    let header = 4 + W;
+    let written = encode::<F, T, V>(value, &mut output[header..total], W)?;
     if written != payload {
-        return Err(VersionError::InvalidSchema);
+        return Err(VersionError::PayloadLength {
+            expected: payload,
+            actual: written,
+        });
     }
     output[..4].copy_from_slice(&wire_version.to_le_bytes());
-    output[4..header].copy_from_slice(&(payload as u128).to_le_bytes()[..SIZE_BYTES]);
+    output[4..header].copy_from_slice(&(payload as u128).to_le_bytes()[..W]);
     Ok(total)
 }
-
-fn frame<const SIZE_BYTES: usize, E>(input: &[u8]) -> Result<(u32, &[u8], usize), VersionError<E>> {
-    validate_width(SIZE_BYTES)?;
-    let header = 4 + SIZE_BYTES;
+fn frame<const W: usize, E>(input: &[u8]) -> Result<(u32, &[u8], usize), VersionError<E>> {
+    validate_width(W)?;
+    let header = 4 + W;
     if input.len() < header {
         return Err(VersionError::Truncated {
             needed: header,
@@ -316,7 +307,7 @@ fn frame<const SIZE_BYTES: usize, E>(input: &[u8]) -> Result<(u32, &[u8], usize)
     }
     let version = u32::from_le_bytes(input[..4].try_into().unwrap());
     let mut length = [0u8; 16];
-    length[..SIZE_BYTES].copy_from_slice(&input[4..header]);
+    length[..W].copy_from_slice(&input[4..header]);
     let payload =
         usize::try_from(u128::from_le_bytes(length)).map_err(|_| VersionError::LengthOverflow)?;
     let total = payload
@@ -330,135 +321,428 @@ fn frame<const SIZE_BYTES: usize, E>(input: &[u8]) -> Result<(u32, &[u8], usize)
     }
     Ok((version, &input[header..total], total))
 }
-
-/// Read one versioned packet and return its total consumed length.
-pub fn unpack_versioned<'de, F, T, const SIZE_BYTES: usize, const LOCAL_VERSION: u32>(
+/// Decode one packet and return its entire framed length.
+pub fn unpack_versioned<'de, F, T, const W: usize, const V: u32>(
     input: &'de [u8],
 ) -> Result<(T, usize), VersionError<DeserializeError>>
 where
-    F: Formula<LOCAL_VERSION> + ?Sized,
-    T: Deserialize<'de, F, LOCAL_VERSION>,
+    F: VersionedFormula<V> + ?Sized,
+    T: BackwardDeserialize<'de, F, V>,
 {
-    let (version, payload, consumed) = frame::<SIZE_BYTES, _>(input)?;
-    let value = deserialize_versioned::<F, T, SIZE_BYTES, LOCAL_VERSION>(payload, version)?;
-    Ok((value, consumed))
+    let (wire, payload, consumed) = frame::<W, _>(input)?;
+    Ok((
+        deserialize_versioned::<F, T, W, V>(payload, wire)?,
+        consumed,
+    ))
 }
-
-/// Decode one packet in place and return its total consumed length.
-pub fn unpack_in_place_versioned<'de, F, T, const SIZE_BYTES: usize, const LOCAL_VERSION: u32>(
+/// Decode one packet completely before replacing the destination.
+pub fn unpack_in_place_versioned<'de, F, T, const W: usize, const V: u32>(
     place: &mut T,
     input: &'de [u8],
 ) -> Result<usize, VersionError<DeserializeError>>
 where
-    F: Formula<LOCAL_VERSION> + ?Sized,
-    T: Deserialize<'de, F, LOCAL_VERSION> + ?Sized,
+    F: VersionedFormula<V> + ?Sized,
+    T: BackwardDeserialize<'de, F, V>,
 {
-    let (version, payload, consumed) = frame::<SIZE_BYTES, _>(input)?;
-    deserialize_in_place_versioned::<F, T, SIZE_BYTES, LOCAL_VERSION>(place, payload, version)?;
+    let (value, consumed) = unpack_versioned::<F, T, W, V>(input)?;
+    *place = value;
     Ok(consumed)
 }
 
+/// Size of a forward-compatible packet; uses the ordinary payload encoding.
+pub fn pack_size_forward_compatible<F, T, const W: usize, const V: u32>(
+    value: &T,
+) -> Result<usize, VersionError<Infallible>>
+where
+    F: VersionedFormula<V> + ?Sized,
+    T: Serialize<F, V>,
+{
+    pack_size_versioned::<F, T, W, V>(value, V)
+}
+/// Write the actual local revision using the ordinary payload encoding.
+pub fn pack_forward_compatible<F, T, const W: usize, const V: u32>(
+    value: &T,
+    output: &mut [u8],
+) -> Result<usize, VersionError<BufferExhausted>>
+where
+    F: VersionedFormula<V> + ?Sized,
+    T: Serialize<F, V>,
+{
+    pack_versioned::<F, T, W, V>(value, V, output)
+}
+/// Decode an accepted local or future packet using the local formula.
+pub fn unpack_forward_compatible<'de, F, T, const W: usize, const V: u32>(
+    input: &'de [u8],
+) -> Result<(T, usize), VersionError<DeserializeError>>
+where
+    F: VersionedFormula<V> + ?Sized,
+    T: Deserialize<'de, F, V>,
+{
+    let (wire, payload, consumed) = frame::<W, _>(input)?;
+    accepted::<F, V, _>(wire)?;
+    if wire < V {
+        return Err(VersionError::UndeclaredCompatibility {
+            local_version: V,
+            wire_version: wire,
+        });
+    }
+    Ok((decode_local::<F, T, W, V>(payload, wire == V)?, consumed))
+}
+/// Decode completely before replacing the destination.
+pub fn unpack_in_place_forward_compatible<'de, F, T, const W: usize, const V: u32>(
+    place: &mut T,
+    input: &'de [u8],
+) -> Result<usize, VersionError<DeserializeError>>
+where
+    F: VersionedFormula<V> + ?Sized,
+    T: Deserialize<'de, F, V>,
+{
+    let (value, consumed) = unpack_forward_compatible::<F, T, W, V>(input)?;
+    *place = value;
+    Ok(consumed)
+}
+/// Size of a packet readable through historical dispatch.
+pub fn pack_size_backward_compatible<F, T, const W: usize, const V: u32>(
+    value: &T,
+) -> Result<usize, VersionError<Infallible>>
+where
+    F: VersionedFormula<V> + ?Sized,
+    T: Serialize<F, V>,
+{
+    pack_size_versioned::<F, T, W, V>(value, V)
+}
+/// Write the local revision using the ordinary payload encoding.
+pub fn pack_backward_compatible<F, T, const W: usize, const V: u32>(
+    value: &T,
+    output: &mut [u8],
+) -> Result<usize, VersionError<BufferExhausted>>
+where
+    F: VersionedFormula<V> + ?Sized,
+    T: Serialize<F, V>,
+{
+    pack_versioned::<F, T, W, V>(value, V, output)
+}
+/// Decode an accepted historical or local packet using its exact formula.
+pub fn unpack_backward_compatible<'de, F, T, const W: usize, const V: u32>(
+    input: &'de [u8],
+) -> Result<(T, usize), VersionError<DeserializeError>>
+where
+    F: VersionedFormula<V> + ?Sized,
+    T: BackwardDeserialize<'de, F, V>,
+{
+    let (wire, payload, consumed) = frame::<W, _>(input)?;
+    validate_backward_payload::<F, W, V>(wire, payload)?;
+    let value = if wire == V {
+        decode_local::<F, T, W, V>(payload, true)?
+    } else {
+        T::deserialize_backward::<W>(wire, payload)?
+    };
+    Ok((value, consumed))
+}
+/// Decode completely before replacing the destination.
+pub fn unpack_in_place_backward_compatible<'de, F, T, const W: usize, const V: u32>(
+    place: &mut T,
+    input: &'de [u8],
+) -> Result<usize, VersionError<DeserializeError>>
+where
+    F: VersionedFormula<V> + ?Sized,
+    T: BackwardDeserialize<'de, F, V>,
+{
+    let (value, consumed) = unpack_backward_compatible::<F, T, W, V>(input)?;
+    *place = value;
+    Ok(consumed)
+}
+
+macro_rules! compatible_fixed_width {
+    ($width:literal,$pack:ident,$size:ident,$unpack:ident,$in_place:ident,$decode:ident) => {
+        pub fn $pack<F, T, const V: u32>(
+            value: &T,
+            output: &mut [u8],
+        ) -> Result<usize, VersionError<BufferExhausted>>
+        where
+            F: VersionedFormula<V> + ?Sized,
+            T: Serialize<F, V>,
+        {
+            super::$pack::<F, T, $width, V>(value, output)
+        }
+        pub fn $size<F, T, const V: u32>(value: &T) -> Result<usize, VersionError<Infallible>>
+        where
+            F: VersionedFormula<V> + ?Sized,
+            T: Serialize<F, V>,
+        {
+            super::$size::<F, T, $width, V>(value)
+        }
+        pub fn $unpack<'de, F, T, const V: u32>(
+            input: &'de [u8],
+        ) -> Result<(T, usize), VersionError<DeserializeError>>
+        where
+            F: VersionedFormula<V> + ?Sized,
+            T: $decode<'de, F, V>,
+        {
+            super::$unpack::<F, T, $width, V>(input)
+        }
+        pub fn $in_place<'de, F, T, const V: u32>(
+            place: &mut T,
+            input: &'de [u8],
+        ) -> Result<usize, VersionError<DeserializeError>>
+        where
+            F: VersionedFormula<V> + ?Sized,
+            T: $decode<'de, F, V>,
+        {
+            super::$in_place::<F, T, $width, V>(place, input)
+        }
+    };
+}
 macro_rules! fixed_width {
-    ($name:ident, $width:literal) => {
-        /// Runtime version APIs using this module's fixed address/length width.
+    ($name:ident,$width:literal) => {
+        /// Runtime version APIs using this module's address/length width.
         pub mod $name {
             use super::*;
-            pub fn serialize_versioned<F, T, const LOCAL_VERSION: u32>(
+            compatible_fixed_width!(
+                $width,
+                pack_forward_compatible,
+                pack_size_forward_compatible,
+                unpack_forward_compatible,
+                unpack_in_place_forward_compatible,
+                Deserialize
+            );
+            compatible_fixed_width!(
+                $width,
+                pack_backward_compatible,
+                pack_size_backward_compatible,
+                unpack_backward_compatible,
+                unpack_in_place_backward_compatible,
+                BackwardDeserialize
+            );
+            pub fn serialize_versioned<F, T, const V: u32>(
                 value: &T,
-                wire_version: u32,
+                wire: u32,
                 output: &mut [u8],
             ) -> Result<usize, VersionError<BufferExhausted>>
             where
-                F: Formula<LOCAL_VERSION> + ?Sized,
-                T: Serialize<F, LOCAL_VERSION>,
+                F: VersionedFormula<V> + ?Sized,
+                T: Serialize<F, V>,
             {
-                super::serialize_versioned::<F, T, $width, LOCAL_VERSION>(
-                    value,
-                    wire_version,
-                    output,
-                )
+                super::serialize_versioned::<F, T, $width, V>(value, wire, output)
             }
-            pub fn serialized_size_versioned<F, T, const LOCAL_VERSION: u32>(
+            pub fn serialized_size_versioned<F, T, const V: u32>(
                 value: &T,
-                wire_version: u32,
+                wire: u32,
             ) -> Result<usize, VersionError<Infallible>>
             where
-                F: Formula<LOCAL_VERSION> + ?Sized,
-                T: Serialize<F, LOCAL_VERSION>,
+                F: VersionedFormula<V> + ?Sized,
+                T: Serialize<F, V>,
             {
-                super::serialized_size_versioned::<F, T, $width, LOCAL_VERSION>(value, wire_version)
+                super::serialized_size_versioned::<F, T, $width, V>(value, wire)
             }
-            pub fn deserialize_versioned<'de, F, T, const LOCAL_VERSION: u32>(
+            pub fn deserialize_versioned<'de, F, T, const V: u32>(
                 input: &'de [u8],
-                wire_version: u32,
+                wire: u32,
             ) -> Result<T, VersionError<DeserializeError>>
             where
-                F: Formula<LOCAL_VERSION> + ?Sized,
-                T: Deserialize<'de, F, LOCAL_VERSION>,
+                F: VersionedFormula<V> + ?Sized,
+                T: BackwardDeserialize<'de, F, V>,
             {
-                super::deserialize_versioned::<F, T, $width, LOCAL_VERSION>(input, wire_version)
+                super::deserialize_versioned::<F, T, $width, V>(input, wire)
             }
-            pub fn deserialize_in_place_versioned<'de, F, T, const LOCAL_VERSION: u32>(
+            pub fn deserialize_in_place_versioned<'de, F, T, const V: u32>(
                 place: &mut T,
                 input: &'de [u8],
-                wire_version: u32,
+                wire: u32,
             ) -> Result<(), VersionError<DeserializeError>>
             where
-                F: Formula<LOCAL_VERSION> + ?Sized,
-                T: Deserialize<'de, F, LOCAL_VERSION> + ?Sized,
+                F: VersionedFormula<V> + ?Sized,
+                T: BackwardDeserialize<'de, F, V>,
             {
-                super::deserialize_in_place_versioned::<F, T, $width, LOCAL_VERSION>(
-                    place,
-                    input,
-                    wire_version,
-                )
+                super::deserialize_in_place_versioned::<F, T, $width, V>(place, input, wire)
             }
-            pub fn pack_versioned<F, T, const LOCAL_VERSION: u32>(
+            pub fn pack_versioned<F, T, const V: u32>(
                 value: &T,
-                wire_version: u32,
+                wire: u32,
                 output: &mut [u8],
             ) -> Result<usize, VersionError<BufferExhausted>>
             where
-                F: Formula<LOCAL_VERSION> + ?Sized,
-                T: Serialize<F, LOCAL_VERSION>,
+                F: VersionedFormula<V> + ?Sized,
+                T: Serialize<F, V>,
             {
-                super::pack_versioned::<F, T, $width, LOCAL_VERSION>(value, wire_version, output)
+                super::pack_versioned::<F, T, $width, V>(value, wire, output)
             }
-            pub fn pack_size_versioned<F, T, const LOCAL_VERSION: u32>(
+            pub fn pack_size_versioned<F, T, const V: u32>(
                 value: &T,
-                wire_version: u32,
+                wire: u32,
             ) -> Result<usize, VersionError<Infallible>>
             where
-                F: Formula<LOCAL_VERSION> + ?Sized,
-                T: Serialize<F, LOCAL_VERSION>,
+                F: VersionedFormula<V> + ?Sized,
+                T: Serialize<F, V>,
             {
-                super::pack_size_versioned::<F, T, $width, LOCAL_VERSION>(value, wire_version)
+                super::pack_size_versioned::<F, T, $width, V>(value, wire)
             }
-            pub fn unpack_versioned<'de, F, T, const LOCAL_VERSION: u32>(
+            pub fn unpack_versioned<'de, F, T, const V: u32>(
                 input: &'de [u8],
             ) -> Result<(T, usize), VersionError<DeserializeError>>
             where
-                F: Formula<LOCAL_VERSION> + ?Sized,
-                T: Deserialize<'de, F, LOCAL_VERSION>,
+                F: VersionedFormula<V> + ?Sized,
+                T: BackwardDeserialize<'de, F, V>,
             {
-                super::unpack_versioned::<F, T, $width, LOCAL_VERSION>(input)
+                super::unpack_versioned::<F, T, $width, V>(input)
             }
-            pub fn unpack_in_place_versioned<'de, F, T, const LOCAL_VERSION: u32>(
+            pub fn unpack_in_place_versioned<'de, F, T, const V: u32>(
                 place: &mut T,
                 input: &'de [u8],
             ) -> Result<usize, VersionError<DeserializeError>>
             where
-                F: Formula<LOCAL_VERSION> + ?Sized,
-                T: Deserialize<'de, F, LOCAL_VERSION> + ?Sized,
+                F: VersionedFormula<V> + ?Sized,
+                T: BackwardDeserialize<'de, F, V>,
             {
-                super::unpack_in_place_versioned::<F, T, $width, LOCAL_VERSION>(place, input)
+                super::unpack_in_place_versioned::<F, T, $width, V>(place, input)
             }
         }
     };
 }
-
 fixed_width!(small, 1);
 fixed_width!(medium, 2);
 fixed_width!(large, 4);
 fixed_width!(huge, 8);
 fixed_width!(humongous, 16);
+
+macro_rules! builtin_version {
+    ($($ty:ty),* $(,)?) => { $(
+        impl VersionedFormula<0> for $ty {
+            #[inline(always)]
+            fn compatible_version(wire: u32) -> Option<u32> { if wire == 0 { Some(0) } else { None } }
+        }
+    )* };
+}
+builtin_version!(
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    f32,
+    f64,
+    bool,
+    (),
+    crate::Str,
+    crate::Never
+);
+
+impl<E: crate::Element<0>> VersionedFormula<0> for Option<E> {
+    #[inline(always)]
+    fn compatible_version(wire: u32) -> Option<u32> {
+        if wire == 0 { Some(0) } else { None }
+    }
+}
+impl<E: crate::Element<0> + ?Sized, const MIN: usize, const MAX: usize> VersionedFormula<0>
+    for crate::List<E, MIN, MAX>
+{
+    #[inline(always)]
+    fn compatible_version(wire: u32) -> Option<u32> {
+        if wire == 0 { Some(0) } else { None }
+    }
+}
+
+macro_rules! exact_builtin_decode {
+    ($($ty:ty),* $(,)?) => { $(
+        impl<'de> BackwardDeserialize<'de,$ty,0> for $ty {
+            fn deserialize_backward<const W:usize>(wire:u32,input:&'de[u8])->Result<Self,VersionError<DeserializeError>> {
+                validate_backward_payload::<$ty,W,0>(wire,input)?;
+                decode_local::<$ty,Self,W,0>(input,true)
+            }
+        }
+    )* };
+}
+exact_builtin_decode!(
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    f32,
+    f64,
+    bool,
+    ()
+);
+
+impl<'de, E: crate::Element<0>, T> BackwardDeserialize<'de, Option<E>, 0> for Option<T>
+where
+    Self: Deserialize<'de, Option<E>, 0>,
+{
+    fn deserialize_backward<const W: usize>(
+        wire: u32,
+        input: &'de [u8],
+    ) -> Result<Self, VersionError<DeserializeError>> {
+        validate_backward_payload::<Option<E>, W, 0>(wire, input)?;
+        decode_local::<Option<E>, Self, W, 0>(input, true)
+    }
+}
+macro_rules! tuple_backward {
+    (,) => {};
+    ($($a:ident)*,$($b:ident)*) => {
+        impl<'de,$($a:crate::Element<0>,)*$($b,)*> BackwardDeserialize<'de,($($a,)*),0> for ($($b,)*)
+        where Self:Deserialize<'de,($($a,)*),0> {
+            fn deserialize_backward<const W:usize>(wire:u32,input:&'de[u8])->Result<Self,VersionError<DeserializeError>> {
+                validate_backward_payload::<($($a,)*),W,0>(wire,input)?;
+                decode_local::<($($a,)*),Self,W,0>(input,true)
+            }
+        }
+    };
+}
+for_tuple_2!(tuple_backward);
+
+#[cfg(feature = "alloc")]
+impl<'de, E: crate::Element<0> + ?Sized, T, const MIN: usize, const MAX: usize>
+    BackwardDeserialize<'de, crate::List<E, MIN, MAX>, 0> for alloc::vec::Vec<T>
+where
+    Self: Deserialize<'de, crate::List<E, MIN, MAX>, 0>,
+{
+    fn deserialize_backward<const W: usize>(
+        wire: u32,
+        input: &'de [u8],
+    ) -> Result<Self, VersionError<DeserializeError>> {
+        validate_backward_payload::<crate::List<E, MIN, MAX>, W, 0>(wire, input)?;
+        decode_local::<crate::List<E, MIN, MAX>, Self, W, 0>(input, true)
+    }
+}
+impl<'de, E: crate::Element<0> + ?Sized, T, const MIN: usize, const MAX: usize, const N: usize>
+    BackwardDeserialize<'de, crate::List<E, MIN, MAX>, 0> for [T; N]
+where
+    Self: Deserialize<'de, crate::List<E, MIN, MAX>, 0>,
+{
+    fn deserialize_backward<const W: usize>(
+        wire: u32,
+        input: &'de [u8],
+    ) -> Result<Self, VersionError<DeserializeError>> {
+        validate_backward_payload::<crate::List<E, MIN, MAX>, W, 0>(wire, input)?;
+        decode_local::<crate::List<E, MIN, MAX>, Self, W, 0>(input, true)
+    }
+}
+#[cfg(feature = "alloc")]
+impl<'de> BackwardDeserialize<'de, crate::Str, 0> for alloc::string::String {
+    fn deserialize_backward<const W: usize>(
+        wire: u32,
+        input: &'de [u8],
+    ) -> Result<Self, VersionError<DeserializeError>> {
+        validate_backward_payload::<crate::Str, W, 0>(wire, input)?;
+        decode_local::<crate::Str, Self, W, 0>(input, true)
+    }
+}
+impl<'de> BackwardDeserialize<'de, crate::Str, 0> for &'de str {
+    fn deserialize_backward<const W: usize>(
+        wire: u32,
+        input: &'de [u8],
+    ) -> Result<Self, VersionError<DeserializeError>> {
+        validate_backward_payload::<crate::Str, W, 0>(wire, input)?;
+        decode_local::<crate::Str, Self, W, 0>(input, true)
+    }
+}

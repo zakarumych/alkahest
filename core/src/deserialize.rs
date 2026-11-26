@@ -46,6 +46,9 @@ impl fmt::Display for DeserializeError {
     }
 }
 
+#[cfg(feature = "std")]
+impl std::error::Error for DeserializeError {}
+
 pub trait Deserializer<'de> {
     /// Whether values use forward layout within fully reserved stack slots.
     /// Wrappers must forward this constant from the wrapped deserializer.
@@ -100,7 +103,6 @@ pub trait Deserializer<'de> {
     /// # Errors
     ///
     /// Returns `DeserializeError` if deserialization fails.
-
     #[inline(always)]
     fn read_value_in_place<F, T>(&mut self, place: &mut T) -> Result<(), DeserializeError>
     where

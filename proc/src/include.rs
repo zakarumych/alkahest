@@ -20,7 +20,7 @@ fn include_formulas_impl(path: syn::LitStr) -> syn::Result<proc_macro2::TokenStr
         const MODULE_SOURCE: &'static str = include_str!(#module_path);
     });
 
-    module_to_tokens(&module, &mut tokens);
+    module_to_tokens(&module, &mut tokens)?;
 
     Ok(tokens)
 }

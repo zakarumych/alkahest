@@ -6,18 +6,36 @@ use crate::{
 
 pub struct MakeIter<F>(pub F);
 
-impl<E, T, F, I, const VERSION: u32> Serialize<List<E>, VERSION> for MakeIter<F>
+impl<F, T> MakeIter<F>
 where
-    E: Element<VERSION> + ?Sized,
-    T: Serialize<E::Formula, VERSION>,
+    F: Fn() -> T,
+{
+    #[inline(always)]
+    pub fn make(&self) -> T {
+        (self.0)()
+    }
+
+    #[inline(always)]
+    pub fn make_iter(&self) -> T::IntoIter
+    where
+        T: IntoIterator,
+    {
+        self.make().into_iter()
+    }
+}
+
+impl<E, T, F, I> Serialize<List<E>, 0> for MakeIter<F>
+where
+    E: Element<0> + ?Sized,
+    T: Serialize<E::Formula, 0>,
     F: Fn() -> I,
-    I: Iterator<Item = T>,
+    I: IntoIterator<Item = T>,
 {
     fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
     where
         S: Serializer,
     {
-        let mut iter = (self.0)();
+        let mut iter = self.make_iter();
 
         if E::INHABITED {
             let len_addr = simple_try!(serializer.reserve_usize());
@@ -63,7 +81,7 @@ where
         //             return Some(sizes);
         //         }
 
-        //         match const { (stack_size_versioned::<E, SIZE_BYTES, VERSION>(), heap_size_versioned::<E, SIZE_BYTES, VERSION>()) } {
+        //         match const { (stack_size_versioned::<E, SIZE_BYTES, 0>(), heap_size_versioned::<E, SIZE_BYTES, 0>()) } {
         //             (SizeBound::Exact(max_stack), SizeBound::Exact(heap_size)) => {
         //                 sizes.add_stack(len * max_stack);
         //                 sizes.add_heap(len * heap_size);
@@ -81,10 +99,10 @@ where
 
         // for _ in 0..4 {
         //     if let Some(next) = iter.next() {
-        //         sizes += simple_some!(size_hint_padded_versioned::<E, T, SIZE_BYTES, VERSION>(&item));
+        //         sizes += simple_some!(size_hint_padded_versioned::<E, T, SIZE_BYTES, 0>(&item));
         //         item = next;
         //     } else {
-        //         sizes += simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, VERSION>(&item));
+        //         sizes += simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, 0>(&item));
         //         return Some(sizes);
         //     }
         // }

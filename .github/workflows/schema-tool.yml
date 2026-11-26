@@ -1,4 +1,4 @@
-name: Schema checker
+name: Formula source checker
 on:
   push:
   pull_request:
@@ -15,16 +15,12 @@ jobs:
       - name: Install Rust nightly
         run: rustup toolchain install nightly --profile minimal
       - name: Test checker
-        run: cargo +nightly test -p alkahest-schema
+        run: cargo +nightly test -p alkahest-verify
       - name: Build checker
-        run: cargo +nightly build -p alkahest-schema --bin alkahest-schema
-      - name: Export baseline example
-        run: cargo +nightly run -p alkahest-schema --example export -- target/schema-baseline.json
-      - name: Export current example
-        run: cargo +nightly run -p alkahest-schema --example export -- target/schema-current.json
+        run: cargo +nightly build -p alkahest-verify --bin alkahest-verify
       - name: Smoke-test composite action
         uses: ./.github/actions/schema-check
         with:
-          baseline: target/schema-baseline.json
-          current: target/schema-current.json
-          command: ./target/debug/alkahest-schema${{ runner.os == 'Windows' && '.exe' || '' }}
+          baseline: schema/tests/fixtures/baseline.rs
+          current: schema/tests/fixtures/current.rs
+          command: ./target/debug/alkahest-verify${{ runner.os == 'Windows' && '.exe' || '' }}

@@ -87,7 +87,7 @@ where
     }
 }
 
-impl<'de, E, const VERSION: u32> Lazy<'de, List<E>, VERSION>
+impl<'de, E> Lazy<'de, List<E>, 0>
 where
     E: ?Sized,
 {
@@ -96,14 +96,14 @@ where
         &self,
     ) -> Result<impl Iterator<Item = Result<T, DeserializeError>>, DeserializeError>
     where
-        E: Element<VERSION>,
-        T: Deserialize<'de, E::Formula, VERSION>,
+        E: Element<0>,
+        T: Deserialize<'de, E::Formula, 0>,
     {
         let mut me = self.clone();
         let len = simple_try!(me.read_usize());
 
         let input = with_size_bytes!(SIZE_BYTES = self.size_bytes => {{
-            match const { trivial_padded_size::<E, SIZE_BYTES, VERSION>() } {
+            match const { trivial_padded_size::<E, SIZE_BYTES, 0>() } {
                 Some(trivial_size) => {
                     let at = me.input.len() - trivial_size * len;
                     &me.input[at..]
@@ -114,7 +114,7 @@ where
             return cold_err(DeserializeError::Incompatible);
         });
 
-        Ok(LazyDeIter::<'_, E, T, VERSION> {
+        Ok(LazyDeIter::<'_, E, T, 0> {
             input,
             len,
             size_bytes: me.size_bytes,

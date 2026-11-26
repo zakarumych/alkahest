@@ -1,16 +1,16 @@
-name: Check Alkahest schema versions
-description: Compare exported schema snapshots using a preinstalled alkahest-schema executable.
+name: Check Alkahest formula source
+description: Compare authored formula source using a preinstalled alkahest-verify executable.
 inputs:
   baseline:
-    description: Path to the trusted baseline snapshot.
+    description: Path to trusted published Rust or .alk source.
     required: true
   current:
-    description: Path to the snapshot exported from current application formulas.
+    description: Path to current Rust or .alk formula source.
     required: true
   command:
     description: Executable name or path; shell arguments are not supported.
     required: false
-    default: alkahest-schema
+    default: alkahest-verify
 runs:
   using: composite
   steps:

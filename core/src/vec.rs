@@ -8,13 +8,13 @@ use crate::{
 
 use alloc::vec::Vec;
 
-fn validate_length<'de, E: Element<VERSION> + ?Sized, D: Deserializer<'de>, const VERSION: u32>(
+fn validate_length<'de, E: Element<0> + ?Sized, D: Deserializer<'de>>(
     deserializer: &D,
     len: usize,
 ) -> Result<(), DeserializeError> {
     with_size_bytes!(SIZE_BYTES = deserializer.size_bytes() => {
         {
-            let required = match stack_size_versioned::<E, SIZE_BYTES, VERSION>() {
+            let required = match stack_size_versioned::<E, SIZE_BYTES, 0>() {
                 SizeBound::Exact(size) => size.checked_mul(len),
                 // Only the final element may omit trailing padding.
                 SizeBound::Bounded(size) => size.checked_mul(len.saturating_sub(1)),
@@ -30,30 +30,30 @@ fn validate_length<'de, E: Element<VERSION> + ?Sized, D: Deserializer<'de>, cons
     })
 }
 
-impl<E, T, const VERSION: u32> Serialize<List<E>, VERSION> for Vec<T>
+impl<E, T> Serialize<List<E>, 0> for Vec<T>
 where
-    E: Element<VERSION> + ?Sized,
-    T: Serialize<E::Formula, VERSION>,
+    E: Element<0> + ?Sized,
+    T: Serialize<E::Formula, 0>,
 {
     #[inline(always)]
     fn serialize<S>(&self, serializer: S) -> Result<(), S::Error>
     where
         S: Serializer,
     {
-        Serialize::<List<E>, VERSION>::serialize(self.as_slice(), serializer)
+        Serialize::<List<E>, 0>::serialize(self.as_slice(), serializer)
     }
 
     #[inline(always)]
     fn size_hint<const SIZE_BYTES: usize>(&self) -> Option<Sizes> {
-        Serialize::<List<E>, VERSION>::size_hint::<SIZE_BYTES>(self.as_slice())
+        Serialize::<List<E>, 0>::size_hint::<SIZE_BYTES>(self.as_slice())
     }
 }
 
-impl<'de, E, T, const MIN: usize, const MAX: usize, const VERSION: u32>
-    Deserialize<'de, List<E, MIN, MAX>, VERSION> for Vec<T>
+impl<'de, E, T, const MIN: usize, const MAX: usize> Deserialize<'de, List<E, MIN, MAX>, 0>
+    for Vec<T>
 where
-    E: Element<VERSION> + ?Sized,
-    T: Deserialize<'de, E::Formula, VERSION>,
+    E: Element<0> + ?Sized,
+    T: Deserialize<'de, E::Formula, 0>,
 {
     #[inline]
     fn deserialize<D>(mut deserializer: D) -> Result<Self, DeserializeError>
@@ -75,7 +75,7 @@ where
             len
         };
 
-        simple_try!(validate_length::<E, _, VERSION>(&deserializer, len));
+        simple_try!(validate_length::<E, _>(&deserializer, len));
 
         simple_try!(
             vec.try_reserve(len)
@@ -85,11 +85,6 @@ where
         simple_try!(E::deserialize_slice(&mut deserializer, len, |item| {
             vec.push(item);
         }));
-
-        // for _ in 0..len {
-        //     let value = simple_try!(E::deserialize(&mut deserializer));
-        //     vec.push(value);
-        // }
 
         Ok(vec)
     }
@@ -113,7 +108,7 @@ where
             len
         };
 
-        simple_try!(validate_length::<E, _, VERSION>(&deserializer, len));
+        simple_try!(validate_length::<E, _>(&deserializer, len));
 
         simple_try!(
             self.try_reserve(len.saturating_sub(self.len()))
@@ -130,17 +125,6 @@ where
             i += 1;
         }));
 
-        // let in_place = self.len().min(len);
-        // let extend = len - in_place;
-
-        // for i in 0..in_place {
-        //     // simple_try!(E::deserialize_in_place(&mut self[i], &mut deserializer));
-        // }
-        // for _ in 0..extend {
-        //     let value = simple_try!(E::deserialize(&mut deserializer));
-        //     self.push(value);
-        // }
-
         self.truncate(len);
 
         Ok(())
@@ -149,4 +133,4 @@ where
 
 // Vec is commonly used in compound types,
 // so the alias makes it indirect.
-element_alias!(for[const VERSION; E: Element<VERSION>] Vec<E> as Indirect<List<E>>);
+element_alias!(for[E: Element<0>] Vec<E> as Indirect<List<E>>);

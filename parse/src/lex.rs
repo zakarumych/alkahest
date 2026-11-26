@@ -335,7 +335,7 @@ impl Literal {
                 })
             }
 
-            Some(c) if c == '\'' => {
+            Some('\'') => {
                 // Parse char literal
                 let mut end_pos = start_pos + 1; // Skip opening quote
 
@@ -409,6 +409,14 @@ impl Group {
         self.stream.fork()
     }
 
+    /// Exact source inside the group's delimiters.
+    pub fn source(&self) -> &str {
+        self.stream
+            .inner
+            .source(Span::new(self.span.start + 1, self.span.end - 1))
+            .expect("group source is bounded by its stream")
+    }
+
     #[inline]
     pub fn span(&self) -> Span {
         self.span
@@ -416,10 +424,7 @@ impl Group {
 
     #[inline]
     fn is_group(stream: &ParseStream) -> bool {
-        match stream.peek_char() {
-            Some('(') | Some('{') | Some('[') => true,
-            _ => false,
-        }
+        matches!(stream.peek_char(), Some('(' | '{' | '['))
     }
 
     fn parse(stream: &mut ParseStream) -> Result<Self, LexError> {
@@ -446,15 +451,81 @@ impl Group {
 
         stream.consume(1);
 
-        // Find matching closing delimiter
-
+        // Delimiters in comments and literals do not close a group.
         let mut stack = vec![];
-
         let mut close_delim_found_at = None;
-
-        for (at, d) in
-            stream.match_indices(|ch: char| matches!(ch, '(' | ')' | '{' | '}' | '[' | ']'))
-        {
+        let source = stream.as_str();
+        let bytes = source.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at..].starts_with(b"//") {
+                at += source[at..].find('\n').unwrap_or(bytes.len() - at);
+                continue;
+            }
+            if bytes[at..].starts_with(b"/*") {
+                let mut depth = 1;
+                at += 2;
+                while at < bytes.len() && depth != 0 {
+                    if bytes[at..].starts_with(b"/*") {
+                        depth += 1;
+                        at += 2;
+                    } else if bytes[at..].starts_with(b"*/") {
+                        depth -= 1;
+                        at += 2;
+                    } else {
+                        at += 1;
+                    }
+                }
+                if depth != 0 {
+                    break;
+                }
+                continue;
+            }
+            if bytes[at] == b'r' {
+                let mut quote = at + 1;
+                while quote < bytes.len() && bytes[quote] == b'#' {
+                    quote += 1;
+                }
+                if bytes.get(quote) == Some(&b'"') {
+                    let hashes = quote - at - 1;
+                    at = quote + 1;
+                    while at < bytes.len() {
+                        if bytes[at] == b'"'
+                            && bytes
+                                .get(at + 1..at + 1 + hashes)
+                                .is_some_and(|tail| tail.iter().all(|byte| *byte == b'#'))
+                        {
+                            at += 1 + hashes;
+                            break;
+                        }
+                        at += 1;
+                    }
+                    continue;
+                }
+            }
+            let character_literal = if bytes[at] == b'\'' {
+                source[at + 1..].chars().next().is_some_and(|character| {
+                    character == '\\' || bytes.get(at + 1 + character.len_utf8()) == Some(&b'\'')
+                })
+            } else {
+                false
+            };
+            if bytes[at] == b'"' || character_literal {
+                let quote = bytes[at];
+                at += 1;
+                while at < bytes.len() {
+                    if bytes[at] == b'\\' {
+                        at = (at + 2).min(bytes.len());
+                    } else if bytes[at] == quote {
+                        at += 1;
+                        break;
+                    } else {
+                        at += 1;
+                    }
+                }
+                continue;
+            }
+            let d = bytes[at] as char;
             match d {
                 '(' => stack.push(Delimiter::Parenthesis),
                 '{' => stack.push(Delimiter::Brace),
@@ -489,8 +560,9 @@ impl Group {
                         }
                     }
                 }
-                _ => unreachable!(),
+                _ => {}
             }
+            at += 1;
         }
 
         match close_delim_found_at {
@@ -503,11 +575,11 @@ impl Group {
                 group_stream.cut_at(at);
                 stream.consume(at + 1);
 
-                return Ok(Group::new(
+                Ok(Group::new(
                     open_delim,
                     TokenStream::new(group_stream),
                     Span::new(start_pos, stream.pos()),
-                ));
+                ))
             }
         }
     }

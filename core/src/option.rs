@@ -33,21 +33,19 @@ impl<E: Element<VERSION>, const SIZE_BYTES: usize, const VERSION: u32> SizeType
     };
 }
 
-impl<E, const VERSION: u32> Formula<VERSION> for Option<E>
+impl<E> Formula<0> for Option<E>
 where
-    E: Element<VERSION>,
+    E: Element<0>,
 {
-    const SCHEMA: crate::version::Schema =
-        crate::version::Schema::new::<Self, VERSION>(crate::version::SchemaKind::Option(E::SCHEMA));
-    type StackSize<const SIZE_BYTES: usize> = OptionStackSize<E, SIZE_BYTES, VERSION>;
-    type HeapSize<const SIZE_BYTES: usize> = OptionHeapSize<E, SIZE_BYTES, VERSION>;
+    type StackSize<const SIZE_BYTES: usize> = OptionStackSize<E, SIZE_BYTES, 0>;
+    type HeapSize<const SIZE_BYTES: usize> = OptionHeapSize<E, SIZE_BYTES, 0>;
     const INHABITED: bool = true;
 }
 
-impl<E, T, const VERSION: u32> Serialize<Option<E>, VERSION> for Option<T>
+impl<E, T> Serialize<Option<E>, 0> for Option<T>
 where
-    E: Element<VERSION>,
-    T: Serialize<E::Formula, VERSION>,
+    E: Element<0>,
+    T: Serialize<E::Formula, 0>,
 {
     #[inline(always)]
     fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
@@ -88,17 +86,17 @@ where
                     "Cannot serialize Some(_) for uninhabited option type"
                 );
                 let mut sizes = Sizes::with_stack(1);
-                sizes += simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, VERSION>(value));
+                sizes += simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, 0>(value));
                 Some(sizes)
             }
         }
     }
 }
 
-impl<'de, E, T, const VERSION: u32> Deserialize<'de, Option<E>, VERSION> for Option<T>
+impl<'de, E, T> Deserialize<'de, Option<E>, 0> for Option<T>
 where
-    E: Element<VERSION>,
-    T: Deserialize<'de, E::Formula, VERSION>,
+    E: Element<0>,
+    T: Deserialize<'de, E::Formula, 0>,
 {
     #[inline]
     fn deserialize<D>(mut de: D) -> Result<Self, DeserializeError>

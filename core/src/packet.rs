@@ -39,7 +39,6 @@ where
 /// This allows more convenient use with byte streams where end of input is not known in advance.
 ///
 /// [`serialize_into`]: crate::serialize::serialize_into
-
 #[inline(always)]
 pub fn pack_into<F, T, B, const SIZE_BYTES: usize>(value: &T, buffer: B) -> Result<usize, B::Error>
 where
@@ -49,6 +48,7 @@ where
 {
     pack_into_at_version::<F, T, B, SIZE_BYTES, 0>(value, buffer)
 }
+
 /// Version-selecting form of [`pack_into`]. Uses `VERSION` without compatibility checks or a version tag.
 #[inline(always)]
 pub fn pack_into_at_version<F, T, B, const SIZE_BYTES: usize, const VERSION: u32>(
@@ -67,13 +67,13 @@ where
     if let Some(trivial_size) = const { trivial_size::<F, SIZE_BYTES, VERSION>() } {
         let reserved = simple_try!(buffer.reserved_heap(0, 0, trivial_size));
 
-        if let Some(reserved) = reserved {
-            if let Err(err) = <T as Serialize<F, VERSION>>::serialize(
+        if let Some(reserved) = reserved
+            && let Err(err) = <T as Serialize<F, VERSION>>::serialize(
                 value,
                 TrivialSerializer::<SIZE_BYTES>::new(reserved),
-            ) {
-                match err {}
-            }
+            )
+        {
+            match err {}
         }
 
         return Ok(trivial_size);
@@ -93,7 +93,7 @@ where
         stack: 0,
     };
 
-    match size_hint_versioned::<F, T, SIZE_BYTES, VERSION>(&value) {
+    match size_hint_versioned::<F, T, SIZE_BYTES, VERSION>(value) {
         None => {
             {
                 let serializer =
@@ -188,6 +188,7 @@ where
 {
     pack_at_version::<F, T, SIZE_BYTES, 0>(value, output)
 }
+
 /// Version-selecting form of [`pack`]. Uses `VERSION` without compatibility checks or a version tag.
 #[inline(always)]
 pub fn pack_at_version<F, T, const SIZE_BYTES: usize, const VERSION: u32>(
@@ -220,6 +221,7 @@ where
 {
     pack_unchecked_at_version::<F, T, SIZE_BYTES, 0>(value, output)
 }
+
 /// Version-selecting form of [`pack_unchecked`]. Uses `VERSION` without compatibility checks or a version tag.
 #[inline(always)]
 pub fn pack_unchecked_at_version<F, T, const SIZE_BYTES: usize, const VERSION: u32>(
@@ -258,6 +260,7 @@ where
 {
     pack_size_at_version::<F, T, SIZE_BYTES, 0>(value)
 }
+
 /// Version-selecting form of [`pack_size`]. Uses `VERSION` without compatibility checks or a version tag.
 #[inline(always)]
 pub fn pack_size_at_version<F, T, const SIZE_BYTES: usize, const VERSION: u32>(value: &T) -> usize
@@ -301,6 +304,7 @@ where
 {
     pack_or_size_at_version::<F, T, SIZE_BYTES, 0>(value, output)
 }
+
 /// Version-selecting form of [`pack_or_size`]. Uses `VERSION` without compatibility checks or a version tag.
 #[inline(always)]
 pub fn pack_or_size_at_version<F, T, const SIZE_BYTES: usize, const VERSION: u32>(
@@ -353,6 +357,7 @@ where
 {
     pack_to_vec_at_version::<F, T, SIZE_BYTES, 0>(value, output)
 }
+
 /// Version-selecting form of [`pack_to_vec`]. Uses `VERSION` without compatibility checks or a version tag.
 #[cfg(feature = "alloc")]
 #[inline(always)]
@@ -380,6 +385,7 @@ where
 {
     read_pack_size_at_version::<F, SIZE_BYTES, 0>(input)
 }
+
 /// Version-selecting form of [`read_pack_size`]. Uses `VERSION` without compatibility checks or a version tag.
 #[inline(always)]
 pub fn read_pack_size_at_version<F, const SIZE_BYTES: usize, const VERSION: u32>(
@@ -410,7 +416,6 @@ where
 /// # Errors
 ///
 /// Returns [`DeserializeError`] if deserialization fails.
-
 #[inline(always)]
 pub fn unpack<'de, F, T, const SIZE_BYTES: usize>(
     input: &'de [u8],
@@ -421,6 +426,7 @@ where
 {
     unpack_at_version::<F, T, SIZE_BYTES, 0>(input)
 }
+
 /// Version-selecting form of [`unpack`]. Uses `VERSION` without compatibility checks or a version tag.
 #[inline(always)]
 pub fn unpack_at_version<'de, F, T, const SIZE_BYTES: usize, const VERSION: u32>(
@@ -462,6 +468,7 @@ where
 {
     unpack_in_place_at_version::<F, T, SIZE_BYTES, 0>(place, input)
 }
+
 /// Version-selecting form of [`unpack_in_place`]. Uses `VERSION` without compatibility checks or a version tag.
 #[inline(always)]
 pub fn unpack_in_place_at_version<'de, F, T, const SIZE_BYTES: usize, const VERSION: u32>(
@@ -506,7 +513,7 @@ macro_rules! fixed_size_module {
             ///
             /// [`serialize`]: crate::serialize::serialize
             #[inline(always)]
-pub fn pack<F, T>(
+            pub fn pack<F, T>(
                 value: &T,
                 output: &mut [u8],
             ) -> Result<usize, BufferExhausted>
@@ -514,8 +521,9 @@ pub fn pack<F, T>(
                 F: Formula + ?Sized,
                 T: Serialize<F>,
             {
-    pack_at_version::<F, T, 0>(value, output)
-}
+                pack_at_version::<F, T, 0>(value, output)
+            }
+
             /// Version-selecting form of [`pack`]. Uses `VERSION` without compatibility checks or a version tag.
             #[inline(always)]
             pub fn pack_at_version<F, T, const VERSION: u32>(
@@ -541,13 +549,13 @@ pub fn pack<F, T>(
             ///
             /// [`serialize_unchecked`]: crate::serialize::serialize_unchecked
             #[inline(always)]
-pub fn pack_unchecked<F, T>(value: &T, output: &mut [u8]) -> usize
+            pub fn pack_unchecked<F, T>(value: &T, output: &mut [u8]) -> usize
             where
                 F: Formula + ?Sized,
                 T: Serialize<F>,
             {
-    pack_unchecked_at_version::<F, T, 0>(value, output)
-}
+                pack_unchecked_at_version::<F, T, 0>(value, output)
+            }
             /// Version-selecting form of [`pack_unchecked`]. Uses `VERSION` without compatibility checks or a version tag.
             #[inline(always)]
             pub fn pack_unchecked_at_version<F, T, const VERSION: u32>(value: &T, output: &mut [u8]) -> usize
@@ -572,13 +580,13 @@ pub fn pack_unchecked<F, T>(value: &T, output: &mut [u8]) -> usize
             ///
             /// [`serialized_size`]: crate::serialize::serialized_size
             #[inline(always)]
-pub fn pack_size<F, T>(value: &T) -> usize
+            pub fn pack_size<F, T>(value: &T) -> usize
             where
                 F: Formula + ?Sized,
                 T: Serialize<F>,
             {
-    pack_size_at_version::<F, T, 0>(value)
-}
+                pack_size_at_version::<F, T, 0>(value)
+            }
             /// Version-selecting form of [`pack_size`]. Uses `VERSION` without compatibility checks or a version tag.
             #[inline(always)]
             pub fn pack_size_at_version<F, T, const VERSION: u32>(value: &T) -> usize
@@ -609,7 +617,7 @@ pub fn pack_size<F, T>(value: &T) -> usize
             ///
             /// [`serialize_or_size`]: crate::serialize::serialize_or_size
             #[inline(always)]
-pub fn pack_or_size<F, T>(
+            pub fn pack_or_size<F, T>(
                 value: &T,
                 output: &mut [u8],
             ) -> Result<usize, BufferSizeRequired>
@@ -617,8 +625,8 @@ pub fn pack_or_size<F, T>(
                 F: Formula + ?Sized,
                 T: Serialize<F>,
             {
-    pack_or_size_at_version::<F, T, 0>(value, output)
-}
+                pack_or_size_at_version::<F, T, 0>(value, output)
+            }
             /// Version-selecting form of [`pack_or_size`]. Uses `VERSION` without compatibility checks or a version tag.
             #[inline(always)]
             pub fn pack_or_size_at_version<F, T, const VERSION: u32>(
@@ -647,8 +655,8 @@ pub fn pack_or_size<F, T>(
             ///
             /// [`serialize_to_vec`]: crate::serialize::serialize_to_vec
             #[cfg(feature = "alloc")]
-#[inline(always)]
-pub fn pack_to_vec<F, T>(
+            #[inline(always)]
+            pub fn pack_to_vec<F, T>(
                 value: &T,
                 output: &mut alloc::vec::Vec<u8>,
             ) -> usize
@@ -656,8 +664,8 @@ pub fn pack_to_vec<F, T>(
                 F: Formula + ?Sized,
                 T: Serialize<F>,
             {
-    pack_to_vec_at_version::<F, T, 0>(value, output)
-}
+                pack_to_vec_at_version::<F, T, 0>(value, output)
+            }
             /// Version-selecting form of [`pack_to_vec`]. Uses `VERSION` without compatibility checks or a version tag.
             #[cfg(feature = "alloc")]
             #[inline(always)]
@@ -674,17 +682,17 @@ pub fn pack_to_vec<F, T>(
 
             /// Returns the number of bytes of the packed value in the input.
             #[inline(always)]
-pub fn read_pack_size<'de, F>(
+            pub fn read_pack_size<F>(
                 input: &[u8],
             ) -> Result<usize, DeserializeError>
             where
                 F: Formula + ?Sized,
             {
-    read_pack_size_at_version::<F, 0>(input)
-}
+                read_pack_size_at_version::<F, 0>(input)
+            }
             /// Version-selecting form of [`read_pack_size`]. Uses `VERSION` without compatibility checks or a version tag.
             #[inline(always)]
-            pub fn read_pack_size_at_version<'de, F, const VERSION: u32>(
+            pub fn read_pack_size_at_version<F, const VERSION: u32>(
                 input: &[u8],
             ) -> Result<usize, DeserializeError>
             where
@@ -705,13 +713,13 @@ pub fn read_pack_size<'de, F>(
             ///
             /// Returns [`DeserializeError`] if deserialization fails.
             #[inline(always)]
-pub fn unpack<'de, F, T>(input: &'de [u8]) -> Result<(T, usize), DeserializeError>
+            pub fn unpack<'de, F, T>(input: &'de [u8]) -> Result<(T, usize), DeserializeError>
             where
                 F: Formula + ?Sized,
                 T: Deserialize<'de, F>,
             {
-    unpack_at_version::<F, T, 0>(input)
-}
+                unpack_at_version::<F, T, 0>(input)
+            }
             /// Version-selecting form of [`unpack`]. Uses `VERSION` without compatibility checks or a version tag.
             #[inline(always)]
             pub fn unpack_at_version<'de, F, T, const VERSION: u32>(input: &'de [u8]) -> Result<(T, usize), DeserializeError>
@@ -734,7 +742,7 @@ pub fn unpack<'de, F, T>(input: &'de [u8]) -> Result<(T, usize), DeserializeErro
             ///
             /// Returns [`DeserializeError`] if deserialization fails.
             #[inline(always)]
-pub fn unpack_in_place<'de, F, T>(
+            pub fn unpack_in_place<'de, F, T>(
                 place: &mut T,
                 input: &'de [u8],
             ) -> Result<usize, DeserializeError>
@@ -742,8 +750,8 @@ pub fn unpack_in_place<'de, F, T>(
                 F: Formula + ?Sized,
                 T: Deserialize<'de, F> + ?Sized,
             {
-    unpack_in_place_at_version::<F, T, 0>(place, input)
-}
+                unpack_in_place_at_version::<F, T, 0>(place, input)
+            }
             /// Version-selecting form of [`unpack_in_place`]. Uses `VERSION` without compatibility checks or a version tag.
             #[inline(always)]
             pub fn unpack_in_place_at_version<'de, F, T, const VERSION: u32>(

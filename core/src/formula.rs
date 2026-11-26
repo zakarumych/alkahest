@@ -115,21 +115,33 @@ impl<const SIZE: usize> SizeType for BoundedSize<SIZE> {
 /// A wire layout selected by an explicit version.
 ///
 /// Implementations may provide different layouts and child formula versions for
-/// each version. [`Formula::SCHEMA`] exposes that selection as static metadata.
-/// Builtin leaves have the same layout at every version; builtin containers pass
-/// their selected version to each element. Version zero is the default.
+/// each version.
+/// Each field selects its own version, defaulting to zero. Built-in formulas
+/// implement only version zero, and their elements also select version zero.
+/// Changing a field's selected version requires a version bump of its formula.
+///
+/// Built-in formulas reject unsupported versions:
+///
+/// ```compile_fail
+/// fn needs_v1<F: alkahest_core::Formula<1>>() {}
+/// needs_v1::<u32>();
+/// ```
+///
+/// ```compile_fail
+/// fn needs_v1<F: alkahest_core::Formula<1>>() {}
+/// needs_v1::<alkahest_core::List<u8>>();
+/// ```
+///
+/// ```compile_fail
+/// fn needs_v1<F: alkahest_core::Formula<1>>() {}
+/// needs_v1::<Option<u8>>();
+/// ```
+///
+/// ```compile_fail
+/// fn needs_v1<F: alkahest_core::Formula<1>>() {}
+/// needs_v1::<(u8, u16)>();
+/// ```
 pub trait Formula<const VERSION: u32 = 0>: AsFormula<VERSION> + 'static {
-    /// Static description of this formula version and its element versions.
-    /// Unknown schemas cannot establish compatibility.
-    const SCHEMA: crate::version::Schema = crate::version::Schema::unknown::<Self, VERSION>();
-
-    /// Formula versions available for checked runtime version selection.
-    ///
-    /// Every entry must describe this formula family at the returned version.
-    /// Handwritten formulas can list additional implementations explicitly;
-    /// the default registers only this implementation's version.
-    const VERSIONS: &'static [fn() -> &'static crate::Schema] = &[crate::schema::<Self, VERSION>];
-
     /// Stack size required for serializing this type.
     type StackSize<const SIZE_BYTES: usize>: SizeType + ?Sized;
 

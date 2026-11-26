@@ -13,6 +13,6 @@ evolution = []
 alkahest-parse.workspace = true
 
 proc-macro2 = { workspace = true, features = ["span-locations"] }
-syn = { workspace = true, features = ["derive"] }
+syn = { workspace = true, features = ["derive", "full"] }
 quote.workspace = true
 proc-easy.workspace = true

@@ -5,15 +5,13 @@ use crate::{
     serialize::{Serialize, Serializer, Sizes, size_hint_versioned},
 };
 
-impl<const VERSION: u32> Formula<VERSION> for () {
-    const SCHEMA: crate::version::Schema =
-        crate::version::Schema::new::<Self, VERSION>(crate::version::SchemaKind::Record(&[]));
+impl Formula<0> for () {
     type StackSize<const SIZE_BYTES: usize> = ExactSize<0>;
     type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
     const INHABITED: bool = true;
 }
 
-impl<const VERSION: u32> Serialize<(), VERSION> for () {
+impl Serialize<(), 0> for () {
     #[inline(always)]
     fn serialize<S>(&self, _serializer: S) -> Result<(), S::Error>
     where
@@ -28,7 +26,7 @@ impl<const VERSION: u32> Serialize<(), VERSION> for () {
     }
 }
 
-impl<'de, const VERSION: u32> Deserialize<'de, (), VERSION> for () {
+impl<'de> Deserialize<'de, (), 0> for () {
     #[inline]
     fn deserialize<D>(_de: D) -> Result<(), DeserializeError>
     where
@@ -98,30 +96,34 @@ macro_rules! formula_serialize_deserialize {
             };
         }
 
-        impl<$($a,)* $at, const VERSION: u32> Formula<VERSION> for ($($a,)* $at,)
+        impl<$($a,)* $at> Formula<0> for ($($a,)* $at,)
         where
-            $($a: Element<VERSION>,)*
-            $at: Element<VERSION> + ?Sized,
+            $($a: Element<0>,)*
+            $at: Element<0> + ?Sized,
         {
-            const SCHEMA: crate::version::Schema = crate::version::Schema::new::<Self, VERSION>(
-                crate::version::SchemaKind::Record(&[
-                    $(crate::version::Field { name: "", element: $a::SCHEMA },)*
-                    crate::version::Field { name: "", element: $at::SCHEMA },
-                ]),
-            );
-            type StackSize<const SIZE_BYTES: usize> = TupleStackSize<($($a,)* $at,), SIZE_BYTES, VERSION>;
-            type HeapSize<const SIZE_BYTES: usize> = TupleHeapSize<($($a,)* $at,), SIZE_BYTES, VERSION>;
+            type StackSize<const SIZE_BYTES: usize> = TupleStackSize<($($a,)* $at,), SIZE_BYTES, 0>;
+            type HeapSize<const SIZE_BYTES: usize> = TupleHeapSize<($($a,)* $at,), SIZE_BYTES, 0>;
             const INHABITED: bool = ( $($a::INHABITED &&)* $at::INHABITED );
         }
 
-        impl<$($a,)* $at, $($b,)* $bt, const VERSION: u32> Serialize<($($a,)* $at,), VERSION> for ($($b,)* $bt,)
+        impl<$($a,)* $at> crate::VersionedFormula<0> for ($($a,)* $at,)
+        where
+            $($a: Element<0>,)*
+            $at: Element<0> + ?Sized,
+        {
+            #[inline(always)]
+            fn compatible_version(wire: u32) -> Option<u32> {
+                if wire == 0 { Some(0) } else { None }
+            }
+        }
+        impl<$($a,)* $at, $($b,)* $bt> Serialize<($($a,)* $at,), 0> for ($($b,)* $bt,)
         where
             $(
-                $a: Element<VERSION>,
-                $b: Serialize<$a::Formula, VERSION>,
+                $a: Element<0>,
+                $b: Serialize<$a::Formula, 0>,
             )*
-            $at: Element<VERSION> + ?Sized,
-            $bt: Serialize<$at::Formula, VERSION>,
+            $at: Element<0> + ?Sized,
+            $bt: Serialize<$at::Formula, 0>,
         {
             #[inline]
             fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
@@ -143,11 +145,11 @@ macro_rules! formula_serialize_deserialize {
 
                 let ($($b,)* $bt,) = self;
 
-                let mut sizes = simple_some!(size_hint_versioned::<$at, _, SIZE_BYTES, VERSION>($bt));
+                let mut sizes = simple_some!(size_hint_versioned::<$at, _, SIZE_BYTES, 0>($bt));
 
                 $(
-                    let mut next = simple_some!(size_hint_versioned::<$a, _, SIZE_BYTES, VERSION>($b));
-                    if let SizeBound::Bounded(max_stack) = stack_size_versioned::<$a, SIZE_BYTES, VERSION>() {
+                    let mut next = simple_some!(size_hint_versioned::<$a, _, SIZE_BYTES, 0>($b));
+                    if let SizeBound::Bounded(max_stack) = stack_size_versioned::<$a, SIZE_BYTES, 0>() {
                         next.stack = max_stack;
                     }
                     sizes += next;
@@ -157,14 +159,14 @@ macro_rules! formula_serialize_deserialize {
             }
         }
 
-        impl<'de, $($a,)* $at, $($b,)* $bt, const VERSION: u32> Deserialize<'de, ($($a,)* $at,), VERSION> for ($($b,)* $bt,)
+        impl<'de, $($a,)* $at, $($b,)* $bt> Deserialize<'de, ($($a,)* $at,), 0> for ($($b,)* $bt,)
         where
             $(
-                $a: Element<VERSION>,
-                $b: Deserialize<'de, $a::Formula, VERSION>,
+                $a: Element<0>,
+                $b: Deserialize<'de, $a::Formula, 0>,
             )*
-            $at: Element<VERSION> + ?Sized,
-            $bt: Deserialize<'de, $at::Formula, VERSION>,
+            $at: Element<0> + ?Sized,
+            $bt: Deserialize<'de, $at::Formula, 0>,
         {
             #[inline]
             fn deserialize<D>(mut de: D) -> Result<($($b,)* $bt,), DeserializeError>

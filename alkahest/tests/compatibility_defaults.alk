@@ -1,0 +1,9 @@
+@(version(1))
+@(backward_compatible(0..=1))
+formula ExternalRecord = { head: u8, @(added in 1) text: string };
+
+@(version(2))
+@(backward_compatible(0..=2))
+formula ExternalEnum =
+    | Stable { head: u8, @(added in 1) added: u16 }
+    | @(added in 2) New(@(0 in 0, 1 in 2) .NoLegacy);

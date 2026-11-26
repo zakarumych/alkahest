@@ -31,6 +31,7 @@ pub fn derive_impl(
         args.formula_args(&input.generics),
     )?);
 
+    let local = crate::args::local_version(&args.version, &args.versions)?;
     if args.where_clause.is_none() {
         let fields: Vec<_> = match &input.data {
             syn::Data::Struct(data) => data.fields.iter().collect(),
@@ -43,7 +44,9 @@ pub fn derive_impl(
                 continue;
             }
             let ty = &field.ty;
-            let version = crate::args::field_version(&field.attrs)?;
+            let Some(version) = crate::args::field_timeline(&field.attrs)?.version_at(local) else {
+                continue;
+            };
             generics
                 .make_where_clause()
                 .predicates

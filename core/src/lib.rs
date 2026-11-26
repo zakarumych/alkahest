@@ -66,7 +66,6 @@ macro_rules! element_alias {
 
         type StackSize<const SIZE_BYTES: usize> = <$element as $crate::Element<$version>>::StackSize<SIZE_BYTES>;
         type HeapSize<const SIZE_BYTES: usize> = <$element as $crate::Element<$version>>::HeapSize<SIZE_BYTES>;
-        const SCHEMA: $crate::ElementSchema = <$element as $crate::Element<$version>>::SCHEMA;
 
         const INHABITED: bool = <$element as $crate::Element<$version>>::INHABITED;
 
@@ -245,7 +244,6 @@ mod serialize;
 mod slice;
 mod str;
 mod tuple;
-pub mod version;
 pub mod versioned;
 
 #[cfg(feature = "alloc")]
@@ -253,6 +251,9 @@ mod string;
 
 #[cfg(feature = "alloc")]
 mod vec;
+
+#[cfg(feature = "smallvec")]
+mod smallvec;
 
 pub use self::{
     deserialize::{Deserialize, DeserializeError, Deserializer},
@@ -267,8 +268,7 @@ pub use self::{
     never::Never,
     serialize::{Serialize, Serializer, Sizes},
     str::Str,
-    version::*,
-    versioned::VersionError,
+    versioned::{BackwardDeserialize, VersionError, VersionedFormula},
 };
 
 /// Module containing advanced facilities.
@@ -322,9 +322,11 @@ pub mod manual_size {
     #[cfg(feature = "alloc")]
     pub use crate::packet::{pack_to_vec, pack_to_vec_at_version};
     pub use crate::versioned::{
-        deserialize_in_place_versioned, deserialize_versioned, pack_size_versioned, pack_versioned,
-        serialize_versioned, serialized_size_versioned, unpack_in_place_versioned,
-        unpack_versioned,
+        deserialize_in_place_versioned, deserialize_versioned, pack_backward_compatible,
+        pack_forward_compatible, pack_size_backward_compatible, pack_size_forward_compatible,
+        pack_size_versioned, pack_versioned, serialize_versioned, serialized_size_versioned,
+        unpack_backward_compatible, unpack_forward_compatible, unpack_in_place_backward_compatible,
+        unpack_in_place_forward_compatible, unpack_in_place_versioned, unpack_versioned,
     };
     pub use crate::{
         deserialize::{
@@ -356,9 +358,11 @@ pub mod small {
     #[cfg(feature = "alloc")]
     pub use crate::packet::small::{pack_to_vec, pack_to_vec_at_version};
     pub use crate::versioned::small::{
-        deserialize_in_place_versioned, deserialize_versioned, pack_size_versioned, pack_versioned,
-        serialize_versioned, serialized_size_versioned, unpack_in_place_versioned,
-        unpack_versioned,
+        deserialize_in_place_versioned, deserialize_versioned, pack_backward_compatible,
+        pack_forward_compatible, pack_size_backward_compatible, pack_size_forward_compatible,
+        pack_size_versioned, pack_versioned, serialize_versioned, serialized_size_versioned,
+        unpack_backward_compatible, unpack_forward_compatible, unpack_in_place_backward_compatible,
+        unpack_in_place_forward_compatible, unpack_in_place_versioned, unpack_versioned,
     };
     pub use crate::{
         deserialize::small::{
@@ -390,9 +394,11 @@ pub mod medium {
     #[cfg(feature = "alloc")]
     pub use crate::packet::medium::{pack_to_vec, pack_to_vec_at_version};
     pub use crate::versioned::medium::{
-        deserialize_in_place_versioned, deserialize_versioned, pack_size_versioned, pack_versioned,
-        serialize_versioned, serialized_size_versioned, unpack_in_place_versioned,
-        unpack_versioned,
+        deserialize_in_place_versioned, deserialize_versioned, pack_backward_compatible,
+        pack_forward_compatible, pack_size_backward_compatible, pack_size_forward_compatible,
+        pack_size_versioned, pack_versioned, serialize_versioned, serialized_size_versioned,
+        unpack_backward_compatible, unpack_forward_compatible, unpack_in_place_backward_compatible,
+        unpack_in_place_forward_compatible, unpack_in_place_versioned, unpack_versioned,
     };
     pub use crate::{
         deserialize::medium::{
@@ -424,9 +430,11 @@ pub mod large {
     #[cfg(feature = "alloc")]
     pub use crate::packet::large::{pack_to_vec, pack_to_vec_at_version};
     pub use crate::versioned::large::{
-        deserialize_in_place_versioned, deserialize_versioned, pack_size_versioned, pack_versioned,
-        serialize_versioned, serialized_size_versioned, unpack_in_place_versioned,
-        unpack_versioned,
+        deserialize_in_place_versioned, deserialize_versioned, pack_backward_compatible,
+        pack_forward_compatible, pack_size_backward_compatible, pack_size_forward_compatible,
+        pack_size_versioned, pack_versioned, serialize_versioned, serialized_size_versioned,
+        unpack_backward_compatible, unpack_forward_compatible, unpack_in_place_backward_compatible,
+        unpack_in_place_forward_compatible, unpack_in_place_versioned, unpack_versioned,
     };
     pub use crate::{
         deserialize::large::{
@@ -458,9 +466,11 @@ pub mod huge {
     #[cfg(feature = "alloc")]
     pub use crate::packet::huge::{pack_to_vec, pack_to_vec_at_version};
     pub use crate::versioned::huge::{
-        deserialize_in_place_versioned, deserialize_versioned, pack_size_versioned, pack_versioned,
-        serialize_versioned, serialized_size_versioned, unpack_in_place_versioned,
-        unpack_versioned,
+        deserialize_in_place_versioned, deserialize_versioned, pack_backward_compatible,
+        pack_forward_compatible, pack_size_backward_compatible, pack_size_forward_compatible,
+        pack_size_versioned, pack_versioned, serialize_versioned, serialized_size_versioned,
+        unpack_backward_compatible, unpack_forward_compatible, unpack_in_place_backward_compatible,
+        unpack_in_place_forward_compatible, unpack_in_place_versioned, unpack_versioned,
     };
     pub use crate::{
         deserialize::huge::{
@@ -493,9 +503,11 @@ pub mod humongous {
     #[cfg(feature = "alloc")]
     pub use crate::packet::humongous::{pack_to_vec, pack_to_vec_at_version};
     pub use crate::versioned::humongous::{
-        deserialize_in_place_versioned, deserialize_versioned, pack_size_versioned, pack_versioned,
-        serialize_versioned, serialized_size_versioned, unpack_in_place_versioned,
-        unpack_versioned,
+        deserialize_in_place_versioned, deserialize_versioned, pack_backward_compatible,
+        pack_forward_compatible, pack_size_backward_compatible, pack_size_forward_compatible,
+        pack_size_versioned, pack_versioned, serialize_versioned, serialized_size_versioned,
+        unpack_backward_compatible, unpack_forward_compatible, unpack_in_place_backward_compatible,
+        unpack_in_place_forward_compatible, unpack_in_place_versioned, unpack_versioned,
     };
     pub use crate::{
         deserialize::humongous::{
@@ -627,6 +639,31 @@ pub mod private {
         }
 
         #[inline(always)]
+        pub fn deserialize_or_default<'de, T, D>(
+            self,
+            deserializer: &mut D,
+        ) -> Result<T, DeserializeError>
+        where
+            T: Deserialize<'de, E::Formula, VERSION>,
+            D: Deserializer<'de>,
+        {
+            E::deserialize(deserializer)
+        }
+
+        #[inline(always)]
+        pub fn deserialize_or_else<'de, T, D>(
+            self,
+            deserializer: &mut D,
+            _make: impl FnOnce() -> T,
+        ) -> Result<T, DeserializeError>
+        where
+            T: Deserialize<'de, E::Formula, VERSION>,
+            D: Deserializer<'de>,
+        {
+            E::deserialize(deserializer)
+        }
+
+        #[inline(always)]
         pub fn deserialize_in_place<'de, T, D>(
             self,
             place: &mut T,
@@ -640,13 +677,51 @@ pub mod private {
         }
     }
 
+    pub struct AbsentField;
+    impl AbsentField {
+        #[inline(always)]
+        pub fn deserialize_or_default<'de, T: Default, D: Deserializer<'de>>(
+            self,
+            _deserializer: &mut D,
+        ) -> Result<T, DeserializeError> {
+            Ok(T::default())
+        }
+        #[inline(always)]
+        pub fn deserialize_or_else<'de, T, D: Deserializer<'de>>(
+            self,
+            _deserializer: &mut D,
+            make: impl FnOnce() -> T,
+        ) -> Result<T, DeserializeError> {
+            Ok(make())
+        }
+    }
+
+    pub struct UnavailableVariantField;
+    impl UnavailableVariantField {
+        #[inline(always)]
+        pub fn deserialize_or_default<'de, T, D: Deserializer<'de>>(
+            self,
+            _deserializer: &mut D,
+        ) -> Result<T, DeserializeError> {
+            Err(DeserializeError::WrongVariant(usize::MAX))
+        }
+        #[inline(always)]
+        pub fn deserialize_or_else<'de, T, D: Deserializer<'de>>(
+            self,
+            _deserializer: &mut D,
+            _make: impl FnOnce() -> T,
+        ) -> Result<T, DeserializeError> {
+            Err(DeserializeError::WrongVariant(usize::MAX))
+        }
+    }
+
     #[inline(always)]
     pub const fn discriminant_size(count: usize) -> usize {
         match count {
             0..=0xFF => 1,
             0x100..=0xFFFF => 2,
             0x10000..=0xFFFFFF => 3,
-            0x10000..=0xFFFFFFFF => 4,
+            0x1000000..=0xFFFFFFFF => 4,
             _ => panic!("Too many enum variants"),
         }
     }

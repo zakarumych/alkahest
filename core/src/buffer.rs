@@ -218,7 +218,7 @@ impl<'a> OptimisticBuffer<'a> {
 
     #[inline(always)]
     pub fn reborrow(&mut self) -> OptimisticBuffer<'_> {
-        OptimisticBuffer { buf: &mut self.buf }
+        OptimisticBuffer { buf: self.buf }
     }
 
     #[inline(always)]
@@ -259,7 +259,7 @@ impl<'a> OptimisticBuffer<'a> {
     pub fn take_head(&mut self, pos: usize) -> Option<OptimisticBuffer<'_>> {
         let buf_len = self.buf.len();
         if buf_len >= pos {
-            let (head, tail) = core::mem::replace(&mut self.buf, &mut []).split_at_mut(pos);
+            let (head, tail) = core::mem::take(&mut self.buf).split_at_mut(pos);
             self.buf = tail;
             Some(OptimisticBuffer { buf: head })
         } else {
@@ -309,7 +309,7 @@ impl<'a> Buffer for OptimisticBuffer<'a> {
 
     #[inline(always)]
     fn reborrow(&mut self) -> OptimisticBuffer<'_> {
-        OptimisticBuffer { buf: &mut self.buf }
+        OptimisticBuffer { buf: self.buf }
     }
 
     #[inline(always)]
@@ -324,7 +324,7 @@ impl<'a> Buffer for OptimisticBuffer<'a> {
         _stack: usize,
         _len: usize,
     ) -> Result<Option<OptimisticBuffer<'_>>, Infallible> {
-        Ok(Some(OptimisticBuffer { buf: &mut self.buf }))
+        Ok(Some(OptimisticBuffer { buf: self.buf }))
     }
 
     #[inline(always)]
@@ -437,7 +437,7 @@ impl<'a> Buffer for CheckedFixedBuffer<'a> {
         if self.buf.len() - heap - stack < len {
             return cold_err(BufferExhausted);
         }
-        Ok(Some(OptimisticBuffer { buf: &mut self.buf }))
+        Ok(Some(OptimisticBuffer { buf: self.buf }))
     }
 
     #[inline(always)]

@@ -6,10 +6,10 @@ use crate::{
     serialize::{Serialize, Serializer, Sizes},
 };
 
-impl<E, T, const VERSION: u32> Serialize<List<E>, VERSION> for [T]
+impl<E, T> Serialize<List<E>, 0> for [T]
 where
-    E: Element<VERSION> + ?Sized,
-    T: Serialize<E::Formula, VERSION>,
+    E: Element<0> + ?Sized,
+    T: Serialize<E::Formula, 0>,
 {
     #[inline]
     fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
@@ -49,14 +49,14 @@ where
 
         match const {
             (
-                stack_size_versioned::<E, SIZE_BYTES, VERSION>(),
-                heap_size_versioned::<E, SIZE_BYTES, VERSION>(),
+                stack_size_versioned::<E, SIZE_BYTES, 0>(),
+                heap_size_versioned::<E, SIZE_BYTES, 0>(),
             )
         } {
             (SizeBound::Bounded(max_stack), SizeBound::Exact(heap_size)) => {
                 sizes.add_stack((self.len() - 1) * max_stack);
                 sizes.add_heap(self.len() * heap_size);
-                sizes.stack += simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, VERSION>(
+                sizes.stack += simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, 0>(
                     self.last().unwrap()
                 ))
                 .stack;
@@ -72,13 +72,12 @@ where
                 0..4 => {
                     for (index, item) in self.iter().enumerate() {
                         let mut next =
-                            simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, VERSION>(item));
-                        if index + 1 < self.len() {
-                            if let SizeBound::Bounded(max_stack) =
-                                stack_size_versioned::<E, SIZE_BYTES, VERSION>()
-                            {
-                                next.stack = max_stack;
-                            }
+                            simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, 0>(item));
+                        if index + 1 < self.len()
+                            && let SizeBound::Bounded(max_stack) =
+                                stack_size_versioned::<E, SIZE_BYTES, 0>()
+                        {
+                            next.stack = max_stack;
                         }
                         sizes += next;
                     }
@@ -90,4 +89,4 @@ where
     }
 }
 
-element_alias!(for[const VERSION; E: Element<VERSION>] [E] as Indirect<List<E>>);
+element_alias!(for[E: Element<0>] [E] as Indirect<List<E>>);

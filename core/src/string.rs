@@ -8,7 +8,7 @@ use crate::{
     str::Str,
 };
 
-impl<const VERSION: u32> Serialize<Str, VERSION> for String {
+impl Serialize<Str, 0> for String {
     #[inline(always)]
     fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
     where
@@ -20,11 +20,11 @@ impl<const VERSION: u32> Serialize<Str, VERSION> for String {
 
     #[inline(always)]
     fn size_hint<const SIZE_BYTES: usize>(&self) -> Option<Sizes> {
-        Serialize::<Str, VERSION>::size_hint::<SIZE_BYTES>(&self[..])
+        Serialize::<Str, 0>::size_hint::<SIZE_BYTES>(&self[..])
     }
 }
 
-impl<'de, const VERSION: u32> Deserialize<'de, Str, VERSION> for String {
+impl<'de> Deserialize<'de, Str, 0> for String {
     #[inline]
     fn deserialize<D>(mut deserializer: D) -> Result<Self, DeserializeError>
     where
@@ -58,4 +58,4 @@ impl<'de, const VERSION: u32> Deserialize<'de, Str, VERSION> for String {
 
 // String is commonly used in compound types,
 // but `Str`
-element_alias!(for[const VERSION;] String as Indirect<Str>);
+element_alias!(String as Indirect<Str>);

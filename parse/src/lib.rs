@@ -13,7 +13,7 @@ mod buffer;
 mod lex;
 mod parse;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -35,6 +35,6 @@ impl Span {
 }
 
 pub use adt::{
-    Builtin, Definition, Element, ElementKind, Formula, ImportTree, List, Module, NamedElement,
-    NamedVariant, ParseError, Path, Record, Tuple, Variant, Variants, parse_module,
+    Annotation, Builtin, Definition, Element, ElementKind, Formula, ImportTree, List, Module,
+    NamedElement, NamedVariant, ParseError, Path, Record, Tuple, Variant, Variants, parse_module,
 };

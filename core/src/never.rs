@@ -7,9 +7,7 @@ use crate::{
 /// A type that can never be constructed, used to represent a formula that is never inhabited.
 pub type Never = core::convert::Infallible;
 
-impl<const VERSION: u32> Formula<VERSION> for Never {
-    const SCHEMA: crate::version::Schema =
-        crate::version::Schema::new::<Self, VERSION>(crate::version::SchemaKind::Never);
+impl Formula<0> for Never {
     type StackSize<const SIZE_BYTES: usize> = ExactSize<0>;
     type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
 
@@ -52,7 +50,7 @@ impl<F: Formula<VERSION> + ?Sized, const VERSION: u32> Serialize<F, VERSION> for
 
 /// Anything can be deserialized from `Never` formula,
 /// because it is never exists in data, so deserialization of it never happens.
-impl<'de, const VERSION: u32> Deserialize<'de, Never, VERSION> for Never {
+impl<'de> Deserialize<'de, Never, 0> for Never {
     #[inline]
     fn deserialize<D>(_deserializer: D) -> Result<Self, DeserializeError>
     where

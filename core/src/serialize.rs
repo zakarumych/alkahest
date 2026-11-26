@@ -156,7 +156,7 @@ pub trait Serialize<F: Formula<VERSION> + ?Sized, const VERSION: u32 = 0> {
     }
 }
 
-impl<'a, F, T, const VERSION: u32> Serialize<F, VERSION> for &'a T
+impl<F, T, const VERSION: u32> Serialize<F, VERSION> for &T
 where
     F: Formula<VERSION> + ?Sized,
     T: Serialize<F, VERSION> + ?Sized,
@@ -197,7 +197,6 @@ pub trait Serializer {
     /// It is used when serializing fields of records, tuples, or elements of slices.
     ///
     /// Unlike `write_indirect`, this method serializes the value directly into the "stack" space.
-
     #[inline(always)]
     fn write_direct<F, T>(&mut self, value: &T) -> Result<(), Self::Error>
     where
@@ -221,7 +220,6 @@ pub trait Serializer {
     /// It is used when serializing fields of records, tuples, or elements of slices.
     ///
     /// Unlike `write_direct`, this method serializes the value into "heap" and writes only an address to the "stack" space.
-
     #[inline(always)]
     fn write_indirect<F, T>(&mut self, value: &T) -> Result<(), Self::Error>
     where
@@ -242,7 +240,6 @@ pub trait Serializer {
     /// Serializes a whole slice of elements.
     ///
     /// This should be prefered over calling `write_direct` for each element.
-
     #[inline(always)]
     fn write_slice<F, T>(&mut self, slice: &[T]) -> Result<(), Self::Error>
     where
@@ -431,7 +428,7 @@ where
             old_sizes = *self.sizes;
 
             if let Some(reserved) = reserved {
-                let ser = ComplexSerializer::<_, SIZE_BYTES>::new(&mut self.sizes, reserved);
+                let ser = ComplexSerializer::<_, SIZE_BYTES>::new(self.sizes, reserved);
                 if let Err(err) = <T as Serialize<F, VERSION>>::serialize(value, ser) {
                     match err {}
                 }
@@ -532,7 +529,7 @@ where
         }
 
         // Can we get size hint for the value?
-        match size_hint_versioned::<F, T, SIZE_BYTES, VERSION>(&value) {
+        match size_hint_versioned::<F, T, SIZE_BYTES, VERSION>(value) {
             None => {
                 // Size hint is unobtainable, serialize to heap through stack and move to heap.
                 simple_try!(self.write_to_heap::<F, T, VERSION>(value));
@@ -1020,7 +1017,6 @@ pub(crate) const fn trivial_padded_size<
 /// Serializes value into buffer.
 /// Returns total number of bytes written and size of the root value.
 /// The buffer type controls bytes writing and failing strategy.
-
 #[inline(always)]
 pub fn serialize_into<F, T, B, const SIZE_BYTES: usize>(
     value: &T,
@@ -1061,7 +1057,7 @@ where
         return Ok(trivial_size);
     }
 
-    match size_hint_versioned::<F, T, SIZE_BYTES, VERSION>(&value) {
+    match size_hint_versioned::<F, T, SIZE_BYTES, VERSION>(value) {
         None => {
             let mut sizes = Sizes { heap: 0, stack: 0 };
             {

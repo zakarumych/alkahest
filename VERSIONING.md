@@ -4,14 +4,24 @@
 `Deserialize<'de, F, VERSION>` select a wire contract at compile time. The
 version is a `u32`, with `0` as the default. `Element`, `AsFormula`, `Mixture`
 and `Component` carry the same parameter. A formula may implement more than
-one version; each implementation supplies its own sizes, metadata and codecs.
+one version; each implementation supplies its own sizes and codecs.
 
-The local codec version is a compile-time parameter. The wire version can
-be selected at runtime using a root formula's static version table. Bare
-serialization takes that version explicitly; versioned packets store it in
-their header. Root selection resolves child versions from static metadata.
+The local codec version is a compile-time parameter. A received outer version
+comes from a packet header or side channel. An accepted older version selects
+its exact historical `Formula<V>` implementation; an accepted newer version
+selects the local/latest implementation. Fields carry no version tags or generic
+byte lengths. Static types, selected child versions and marker encodings
+determine which bytes belong to each element.
 
-## Deriving a version
+## Deriving formula history
+
+One declaration implements an inclusive range of versions of the same formula
+type. With no item annotation, `Formula` implements only version `0`.
+`#[alkahest(version = X)]` implements every version in `0..=X`.
+Use `#[alkahest(versions = Y..=X)]` to retain only `Y..=X`. This is equivalent
+to `#[alkahest(version = X)]` plus `#[alkahest(versions = Y..)]`, including
+when these appear in separate attributes. The range end is the current version.
+An open-ended range requires an explicit current `version`.
 
 ```rust
 use alkahest::{Formula, Serialize, Deserialize};
@@ -27,202 +37,249 @@ struct Position {
 #[alkahest(version = 2)]
 struct Entity {
     id: u64,
-    #[alkahest(version = 1)]
+    #[alkahest(0 in 0, 1 in 2)]
     position: Position,
 }
 ```
 
-The item annotation selects the root implementation. A field annotation pins
-that element's version, including its indirect placement when applicable.
-Unannotated fields select version **0**, independently of the root version.
-This prevents an unrelated root version increase from changing every child.
-Tuple fields and enum payload fields support the same annotation.
+Each field has a timeline. A mapping `X in Y` selects field version `X`
+starting at outer version `Y`, until the next mapping. Before its first numeric
+mapping, the field is absent. Missing annotations select field version **0**
+for every outer version. Numeric field versions and outer thresholds must each
+be strictly ascending. Mappings may span multiple attributes; entries are
+assembled in source order.
 
-For separate data and formula types, use
-`#[alkahest(FormulaType, version = 2)]` on the data type's codec derives.
-The formula's field declarations determine child versions for these codecs.
-The attribute macro also accepts an item version, for example
-`#[alkahest::alkahest(Formula, version = 2)]`.
+`added in X` is shorthand for `0 in X`. `removed in X` is shorthand for
+`! in X`, and removal must be the last entry. A removal-only annotation keeps
+field version `0` before its removal threshold. For example:
 
-Built-in scalar formulas support every version with the same encoding.
-Built-in containers use their selected version for their elements; the
-version pinned on a derived field therefore also selects the element version
-inside a list, tuple or option at that field.
-
-## Declaring available root versions
-
-Each formula version exposes `Formula<VERSION>::VERSIONS`, a static slice of
-schema callbacks. Its default contains only that local version. Derived
-formulas can declare other revisions explicitly:
-
-```rust,ignore
-#[derive(Formula, Serialize, Deserialize)]
-#[alkahest(version = 2, versions(1 = OldEntity))]
-struct Entity {
-    // Fields of the local version 2 contract.
+```rust
+# use alkahest::Formula;
+#[derive(Formula)]
+#[alkahest(version = 5)]
+struct History {
+    always: u8,
+    #[alkahest(added in 1)]
+    introduced: u32,
+    #[alkahest(removed in 3)]
+    obsolete: u16,
 }
 ```
 
-The generated table contains the local schema plus `schema::<OldEntity, 1>`.
-The root formula types may differ between revisions. The derive rejects
-duplicate version numbers and requires each linked formula to implement the
-declared version. A manual implementation can supply the same table through
-the associated constant. The table maps versions to metadata, not arbitrary
-codec callbacks or a global registry.
+This declaration retains the older layouts containing `obsolete`. Physically
+deleting that Rust field requires excluding all formula versions before its
+removal: use `versions = 3..=5` here. Published revisions in the retained range
+must remain unchanged, and dropping published history requires advancing the
+current version. The source verifier checks these requirements against trusted baseline source. Changing a field-version mapping also requires an outer
+formula version bump; parent and child version numbers are independent.
 
-Runtime selection validates duplicate numbers, the presence of the local
-version and agreement of `F::SCHEMA.version` with the local const parameter.
-The trait's `F::SCHEMA` is authoritative for the local entry; a table entry
-with that version is normalized to this descriptor. Unknown wire versions
-return `VersionError::UnknownVersion`.
+Tuple fields and enum payload fields use the same timelines. Enum variants
+have no independent versions and may only be introduced with `added in X`.
+Absent variants are excluded before calculating that revision's discriminants
+and layouts.
 
-## Runtime serialization entry points
+Built-in scalar formulas, strings, lists, tuples, options, and their element
+aliases implement only version **0**. Built-in containers select version **0**
+for their elements. `Indirect<F>` selects the explicitly requested version of
+`F`; it controls placement without introducing another formula version.
+Every child version needed by the requested range must be implemented.
 
-The `_versioned` entry points select a declared wire version at runtime.
-The trailing const parameter selects the local codec:
+## Formula files
 
-```rust,ignore
-let wire_version = 1;
-let size = alkahest::serialized_size_versioned::<Entity, _, 2>(&value, wire_version)?;
-let mut bytes = vec![0; size];
-alkahest::serialize_versioned::<Entity, _, 2>(&value, wire_version, &mut bytes)?;
-let decoded: Entity = alkahest::deserialize_versioned::<Entity, _, 2>(&bytes, wire_version)?;
+`.alk` files use prefix `@(expr)` annotations with the same contents as Rust
+`#[alkahest(expr)]`. Place an annotation before its formula, field, tuple
+element, or variant. Repeated annotations combine in source order.
+`version(5)` is equivalent to `version = 5`; field mappings can be written
+as `versions(1 in 5, 2 in 7, ! in 9)` or as flat entries.
+
+```text
+@(version = 5) // Equivalent to @(version(5)).
+formula Pair = (u32, @(added in 1, removed in 3) string);
+
+@(version(3))
+formula Event =
+    | Existing
+    | @(added in 2) New { @(added in 3) value: u16 };
 ```
 
-Reads verify that the local reader accepts the declared wire writer. Writes
-verify that the requested wire contract accepts the local writer's entire
-declared domain. A compatible older wire revision is a valid write target.
-The local codec is reused only when this conservative proof succeeds; there
-is no migration, per-value downcast, arbitrary revision dispatch or silent
-fallback. Even a value shared by both domains is rejected if their required
-direction is incompatible. Unknown and incompatible versions fail before
-output buffers or in-place destinations are modified.
+`Pair` implements versions `0..=5`. Its string exists in versions `1` and
+`2`; the Rust formula declaration retains both fields so those older layouts
+can still be generated. As with Rust formulas, select a lower `versions`
+bound before physically deleting a field needed by older history.
 
-When wire and local versions are equal, the exact local codec is known and
-opaque metadata is permitted. Cross-version operations always require
-structural verification, so opaque metadata cannot establish compatibility.
+Formula files generate the Rust formula type once and use the same history
+generator as Rust derives. They do not generate data codecs automatically.
+Annotations on a whole field can select its child version or presence;
+annotations inside a built-in list, option, or inline tuple are unsupported
+and produce a diagnostic. Use a named formula for independently versioned
+nested structure.
 
-The `small`, `medium`, `large`, `huge` and `humongous` modules expose these
-functions with their fixed address/length widths. `manual_size` takes
-`SIZE_BYTES` before `LOCAL_VERSION`, supporting widths 1 through 16. The
-root re-exports use the four-byte `large` width. In-place decoding has the
-same runtime validation. Bare input must contain the payload alone. If the
-formula has an exact total size, its payload length is checked before decoding.
+## Selecting codecs and backward defaults
+
+`Serialize` derives implement the selected local version, the item range end.
+`Deserialize` normally implements that local version too. With a
+`backward_compatible(...)` declaration containing the local version, it also
+generates each retained historical codec sharing one declared interval with
+that local version. Each codec reads the actual historical field layout and
+constructs the current Rust object. It never labels current bytes as an older
+revision.
+
+A field missing from an enabled backward revision is constructed with
+`Default::default()`, or with an explicit data-field expression:
+
+```rust
+# use alkahest::Mixture;
+#[derive(Mixture)]
+#[alkahest(version = 2, backward_compatible(0..=2))]
+struct Message {
+    id: u64,
+    #[alkahest(added in 1, default = String::from("untitled"))]
+    title: String,
+    #[alkahest(added in 2)]
+    enabled: bool,
+}
+```
+
+Default expressions are evaluated lazily, only when that selected historical
+revision omits the field. A present field is always decoded; its default
+expression is never called. An explicit expression does not require the
+field's type to implement `Default`. The same rules apply to retained Rust
+fields marked removed from a formula. Inactive enum variants are never
+constructed and impose no field default requirements. Ordinary local decoding
+without a backward declaration still rejects absent declared fields unless
+they carry explicit defaults.
+
+For separate data and formula types, use
+`#[alkahest(FormulaType, version = 2)]` on the data type's codec derives.
+A data type with `versions = MIN..=LOCAL` requests an actual decoder for every
+version in that range and a finite `BackwardDeserialize` dispatcher. It must
+contain all formula fields present in each requested revision, in wire order;
+full-object tuple data uses the formula declaration's source positions. Put
+`default = expression` on the data field, not a `.alk` marker field such as
+`Str`. Child version mappings and compatibility declarations remain on the
+formula. Runtime backward reads still require the formula's policy.
+
+Generated historical decoders establish codec availability and field/default
+construction. They cannot prove that arbitrary manual decoders accept every
+valid value, that a narrowing data representation is lossless, or that a custom
+default expression succeeds. Those remain semantic obligations of the
+implementation. For example, an available fallible integer narrowing decoder
+is not evidence that every value of the wider formula can be represented.
+
+Formula files generate wire marker types without data codecs; they reject
+default expressions and require those expressions on the separate data type.
+Self-serialization can omit fields absent at its selected revision. The
+attribute macro accepts the same configuration as derives.
+
+## Declaring compatibility
+
+`forward_compatible(A..=B, C..=D)` and
+`backward_compatible(A..=B, C..=D)` declare directional promises between
+versions within each inclusive interval. Interval starts and ends must each
+increase strictly; intervals may overlap or be disjoint. Sharing overlapping
+intervals does not merge them into a larger promise. Once the generated
+formula minimum reaches a following interval's start, remove the obsolete
+leading interval.
+
+Declarations do not replace wire-layout verification or establish the semantic
+totality of a manual codec. Published wire revisions and their promises are
+immutable. Pruning an interval from a newer build cannot withdraw the promise
+made by an older published reader: a version-0 reader promised versions
+`0..=10` must still read published version-7 bytes even after a later build
+raises its minimum to 5. No compatibility floor is written into packets.
+
+## Receiving a version
+
+`Formula<V>` contains only layout sizes and inhabitation. There are no runtime
+schemas, schema callbacks, revision tables or compatibility range arrays.
+The derive emits a separate `VersionedFormula<LOCAL>` implementation whose
+`compatible_version(wire)` method contains direct version comparisons:
+
+- The local version selects `Some(LOCAL)`.
+- An older version covered by one backward interval and retained by the formula
+  selects `Some(wire)`.
+- A newer version covered by one forward interval selects `Some(LOCAL)`.
+- Any other version selects `None`.
+
+`deserialize_versioned(input, wire)` accepts a version supplied separately.
+`unpack_versioned(input)` obtains the same number from the packet header.
+Both use the same selection and ordinary payload encoding. Their trailing const
+parameter identifies the latest/local codec version for that reader.
+
+Accepted historical reads call the generated finite `BackwardDeserialize`
+dispatcher, which selects the actual `Deserialize<'de, F, V>` implementation.
+They do not reinterpret old bytes with the current formula. Current and accepted
+future reads use the local/latest decoder. Generic receive functions require
+`F: VersionedFormula<LOCAL>` and `T: BackwardDeserialize<'de, F, LOCAL>`.
+Separate data types must request the required historical codec range explicitly.
+
+The fixed-width modules expose the same operations; `manual_size` accepts an
+address width from 1 through 16. Input for bare decoding is the payload alone.
+Exact-sized historical and local payloads reject extra bytes; accepted future
+payloads may contain the verified extension. In-place reads complete decoding
+before replacing their destination. Unsupported versions are rejected before
+any decoder runs or destination changes.
 
 ## Versioned packets
 
-`pack_versioned(value, wire_version, output)` writes exactly:
+`pack_versioned(value, wire_version, output)` writes:
 
 ```text
-[4-byte little-endian wire version]
-[SIZE_BYTES-byte little-endian bare payload length]
-[bare payload]
+[4-byte little-endian actual outer wire version]
+[SIZE_BYTES-byte little-endian payload length]
+[ordinary payload]
 ```
 
-The payload length excludes the header. All indirect addresses are relative
-to the first byte of the payload. The header is present even for exact-sized
-formulas. `pack_size_versioned` includes both header fields.
+The requested version must equal the local serializer's version. To write an
+older version, select its actual serializer at compile time; relabeling current
+bytes is rejected before touching output. The payload length excludes the
+header, and indirect addresses are relative to the payload. There are no child
+version tags, per-field lengths or minimum-reader values.
 
-`unpack_versioned(input)` obtains the wire version from this header, validates
-compatibility and decodes the exact payload subslice. It returns `(value,
-consumed)`, allowing concatenated packets. `unpack_in_place_versioned` returns
-the consumed length. Truncated headers or payloads, unsupported widths and
-lengths exceeding the platform or selected width return `VersionError`.
-Exact-sized formulas reject headers that declare a different payload length,
-including extra bytes that their codecs would otherwise leave unread.
+`unpack_versioned` returns `(value, consumed)`, so packets may be concatenated.
+The forward and backward convenience packet APIs use this identical encoding.
+Forward reads accept only equal/newer versions and need only the local decoder;
+backward reads accept only equal/older versions and dispatch historical codecs.
+Neither API defines a separate payload profile.
+
+## Verification over definitions
+
+Compatibility is declared in source and verified over formula definitions.
+The derive checks retained forward reader/writer pairs without building runtime
+schemas. Its conservative proof requires:
+
+- Every existing field remains in the same prefix position, with the same field
+  identity, type and selected child version. Nested changes needing a separate
+  wire proof are rejected.
+- Extensions preserve the root's trivial versus complex encoding mode for every
+  supported address width. Appending an indirect field to a trivial root fails
+  this requirement.
+- The previous last field has exact stack size. Becoming a nonfinal field must
+  not change its padding or consume bytes belonging to the extension.
+- An inhabited writer cannot extend an uninhabited reader.
+- Enum variants, payload fields and child selections remain unchanged under the
+  conservative forward check; new emitted tags require a proof this check does
+  not provide.
+
+Generated unit constants perform the size and inhabitation checks. Version
+selection and checked versioned writes instantiate these checks; no field
+metadata or compatibility interval tables are stored in the application.
+Unverified changes produce diagnostics rather than automatic compatibility.
+Backward derives additionally require actual historical codecs and the missing
+field defaults described above. Availability does not prove arbitrary manual
+codec totality or lossless narrowing.
+
+Published revisions and promises remain immutable after older implementations
+are pruned from current source. Verification against trusted baseline source
+must preserve retained histories and published promises. Source verification
+runs separately from the initial receive-version comparison; receiving bytes
+never traverses a schema graph.
 
 ## Explicit codec entry points
 
-The existing unsuffixed entry points select version 0. The `_at_version`
-entry points select a codec directly through the trailing const parameter:
-
-```rust,ignore
-alkahest::serialize_at_version::<Entity, _, 2>(&value, &mut bytes)?;
-let decoded: Entity = alkahest::deserialize_at_version::<Entity, _, 2>(&bytes)?;
-```
-
-These functions perform no runtime version lookup or compatibility checks.
-Their payloads and packet forms do not carry version tags. They are useful
-when the caller already guarantees the exact contract. Lazy decoding and
-lower-level serializer/deserializer methods also carry explicit const
-versions; the lower-level methods retain their `_versioned` names.
-
-## Static metadata
-
-`schema::<F, VERSION>()` returns `&'static Schema`. Records contain ordered
-`Field` descriptions; enum variants contain the actual numeric discriminant
-and payload fields. An `ElementSchema` contains an indirection flag and a
-callback resolving its child's schema. Following these callbacks reveals
-the complete selection of child versions without inspecting a value.
-
-Callbacks permit recursive static descriptions without constructing an
-infinite constant. No registry, allocation or runtime version map is required.
-`Schema::new::<F, VERSION>(kind)` obtains layout through the formula's actual
-`StackSize<SIZE_BYTES>` and `HeapSize<SIZE_BYTES>` associated types.
-`layout::<F, VERSION>(size_bytes)` exposes the same information directly.
-
-Enum descriptors use the codec's inhabited discriminant count and compressed
-numeric tags. An uninhabited variant has tag `usize::MAX` and no wire
-representation. Field and variant names are descriptive only; the format
-uses field position and numeric variant tags.
-
-## Requiring compatibility
-
-```rust,ignore
-use alkahest::{Compatibility, require_compatibility, schema};
-
-require_compatibility(
-    schema::<NewFormula, 2>(),
-    schema::<OldFormula, 1>(),
-    Compatibility::Both,
-    4, // Both endpoints use four-byte addresses and lengths.
-)?;
-```
-
-`Backward` means the new reader accepts the old writer. `Forward` means the
-old reader accepts the new writer. `Both` checks both directions. These are
-explicit requirements enforced by a returned `Result`; they are not derive
-annotations. Call the function from protocol registration, application
-startup or a regression test and handle its result.
-
-`verify_compatibility(reader, writer, size_bytes)` checks one direction.
-`verify_backward_compatibility(new, old, size_bytes)` and
-`verify_forward_compatibility(new, old, size_bytes)` name the directions.
-
-Verification is deliberately conservative:
-
-- Stack/heap bounds, their exact/bounded/unbounded classification and
-  inhabitance must agree at each compared node.
-- Primitive encoding identities must agree; equal widths do not make signed
-  integers, unsigned integers, floating point or booleans interchangeable.
-- Records require matching field counts, order, placement and child contracts.
-- Every writer enum tag must exist in the reader with a compatible payload,
-  and discriminant widths must match. A variant addition can therefore be
-  backward compatible when the layout and tag encoding remain unchanged.
-- Writer list length ranges must be accepted by the reader. Fixed arrays
-  omit a length prefix and cannot be treated as variable lists. Layout
-  equality still applies, so some accepted-value widenings remain unverified.
-- Options and UTF-8 strings retain their distinct wire encodings.
-- Opaque metadata and recursion reaching 64 nested comparisons return errors.
-  Pointer equality does not bypass these checks.
-
-An error means compatibility was not established; it does not imply that
-every encoded value would fail. The check establishes a declared wire
-contract, not application semantics: swapping same-typed fields or reusing
-an enum tag for a different meaning cannot be detected from wire shape.
-
-Handwritten `Formula` and `Element` implementations default to opaque
-metadata. To participate in checks, an implementation must explicitly
-describe its encoding and honor that description. Arbitrary handwritten
-`Serialize`/`Deserialize` implementations remain trusted: static metadata
-cannot prove what arbitrary Rust code reads or writes.
-
-## Checking versions in CI
-
-The [`alkahest-schema` tool](schema/README.md) exports formula metadata and
-compares it with a trusted baseline. It rejects unchanged versions with changed
-schemas, including nested element-version changes. Register reusable child
-formulas independently so advancing a parent cannot hide a missing child bump.
-The checker runs in any CI and includes JSON output, GitHub annotations and a
-composite GitHub Action. See its guide for baseline initialization, trusted
-baseline selection and a runnable exporter.
+Unsuffixed codec entry points select version 0. The `_at_version` operations
+select the exact formula and codec through their trailing const parameter.
+They perform no runtime compatibility check and require no version-selection
+trait. Their raw payloads carry no outer version tag. Callers must already know
+the exact version, payload extent and address width. Lazy decoding and lower
+serializer/deserializer operations retain explicit const version parameters.

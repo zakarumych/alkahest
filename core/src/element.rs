@@ -21,12 +21,6 @@ pub trait Element<const VERSION: u32 = 0>: 'static {
     /// Element's formula type.
     type Formula: Formula<VERSION> + ?Sized;
 
-    /// Formula version and storage mode used by this element.
-    const SCHEMA: crate::version::ElementSchema = crate::version::ElementSchema {
-        schema: crate::version::unknown_schema::<Self::Formula, VERSION>,
-        indirect: false,
-    };
-
     /// Stack size required for serializing this type.
     type StackSize<const SIZE_BYTES: usize>: SizeType + ?Sized;
 
@@ -84,11 +78,6 @@ where
     F: Formula<VERSION> + ?Sized,
 {
     type Formula = F;
-
-    const SCHEMA: crate::version::ElementSchema = crate::version::ElementSchema {
-        schema: crate::version::schema::<F, VERSION>,
-        indirect: false,
-    };
 
     type StackSize<const SIZE_BYTES: usize> = <F as Formula<VERSION>>::StackSize<SIZE_BYTES>;
     type HeapSize<const SIZE_BYTES: usize> = <F as Formula<VERSION>>::HeapSize<SIZE_BYTES>;
@@ -198,11 +187,6 @@ where
 {
     type Formula = F;
 
-    const SCHEMA: crate::version::ElementSchema = crate::version::ElementSchema {
-        schema: crate::version::schema::<F, VERSION>,
-        indirect: true,
-    };
-
     type StackSize<const SIZE_BYTES: usize> = IndirectStackSize<F, SIZE_BYTES, VERSION>;
     type HeapSize<const SIZE_BYTES: usize> = IndirectHeapSize<F, SIZE_BYTES, VERSION>;
 
@@ -238,13 +222,10 @@ where
         if const { zero_sized::<F, VERSION>() } {
             return Some(Sizes::ZERO);
         }
-        match value.size_hint::<SIZE_BYTES>() {
-            None => None,
-            Some(sizes) => Some(Sizes {
-                stack: SIZE_BYTES,
-                heap: sizes.total(),
-            }),
-        }
+        value.size_hint::<SIZE_BYTES>().map(|sizes| Sizes {
+            stack: SIZE_BYTES,
+            heap: sizes.total(),
+        })
     }
 
     #[inline(always)]
@@ -285,7 +266,7 @@ where
             push(value);
         }
 
-        return Ok(());
+        Ok(())
     }
 
     #[inline(always)]

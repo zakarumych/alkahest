@@ -55,13 +55,6 @@ impl ParseStream {
         self.as_str().chars().next()
     }
 
-    pub fn match_indices<P: Fn(char) -> bool>(
-        &self,
-        p: P,
-    ) -> impl Iterator<Item = (usize, char)> + use<'_, P> {
-        self.as_str().char_indices().filter(move |&(_, c)| p(c))
-    }
-
     pub fn str_until<P: Fn(char) -> bool>(&self, p: P) -> &str {
         match self.as_str().find(p) {
             None => self.as_str(),
@@ -77,8 +70,15 @@ impl ParseStream {
         self.as_str().char_indices()
     }
 
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.input.as_str()[self.pos..self.end]
+    }
+
+    pub(crate) fn source(&self, span: Span) -> Option<&str> {
+        if span.end > self.end {
+            return None;
+        }
+        self.input.as_str().get(span.start..span.end)
     }
 
     fn skip_whitespace(&mut self) {

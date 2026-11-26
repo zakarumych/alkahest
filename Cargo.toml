@@ -10,7 +10,7 @@ edition = "2024"
 alkahest-core = { path = "core" }
 alkahest-parse = { path = "parse" }
 alkahest-proc = { path = "proc" }
-
+smallvec = { version = "1.16", features = ["const_generics"] }
 proc-easy = "0.5.0"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"

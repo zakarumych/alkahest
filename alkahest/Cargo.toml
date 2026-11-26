@@ -6,7 +6,6 @@ edition.workspace = true
 [dependencies]
 alkahest-core = { workspace = true }
 alkahest-proc = { workspace = true, optional = true }
-rand.workspace = true
 
 [dev-dependencies]
 rand.workspace = true
@@ -16,6 +15,7 @@ proc = ["dep:alkahest-proc"]
 alloc = ["alkahest-core/alloc"]
 std = ["alkahest-core/std"]
 default = ["std"]
+smallvec = ["alkahest-core/smallvec"]
 
 [[example]]
 name = "new"

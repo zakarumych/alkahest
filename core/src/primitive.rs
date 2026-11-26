@@ -21,22 +21,13 @@ macro_rules! impl_primitive {
     };
 
     (! $($from:ident)* < $ty:ident < $($to:ident)*) => {
-        impl<const VERSION: u32> Formula<VERSION> for $ty {
-            const SCHEMA: crate::version::Schema = crate::version::Schema::new::<Self, VERSION>(
-                crate::version::SchemaKind::Primitive(if stringify!($ty).as_bytes()[0] == b'u' {
-                    crate::version::Primitive::Unsigned(size_of::<$ty>() as u8)
-                } else if stringify!($ty).as_bytes()[0] == b'i' {
-                    crate::version::Primitive::Signed(size_of::<$ty>() as u8)
-                } else {
-                    crate::version::Primitive::Float(size_of::<$ty>() as u8)
-                }),
-            );
+        impl Formula<0> for $ty {
             type StackSize<const SIZE_BYTES: usize> = ExactSize<{size_of::<$ty>()}>;
             type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
             const INHABITED: bool = true;
         }
 
-        impl<const VERSION: u32> Serialize<$ty, VERSION> for $ty {
+        impl Serialize<$ty, 0> for $ty {
             #[inline(always)]
             fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
             where
@@ -52,7 +43,7 @@ macro_rules! impl_primitive {
         }
 
         $(
-            impl<const VERSION: u32> Serialize<$ty, VERSION> for $from {
+            impl Serialize<$ty, 0> for $from {
             #[inline(always)]
                 fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
                 where
@@ -69,7 +60,7 @@ macro_rules! impl_primitive {
         )*
 
 
-        impl<'de, const VERSION: u32> Deserialize<'de, $ty, VERSION> for $ty
+        impl<'de> Deserialize<'de, $ty, 0> for $ty
         {
             #[inline(always)]
             fn deserialize<D>(mut de: D) -> Result<Self, DeserializeError>
@@ -94,7 +85,7 @@ macro_rules! impl_primitive {
         }
 
         $(
-            impl<'de, const VERSION: u32> Deserialize<'de, $from, VERSION> for $ty
+            impl<'de> Deserialize<'de, $from, 0> for $ty
             {
                 #[inline]
                 fn deserialize<D>(mut de: D) -> Result<Self, DeserializeError>
@@ -127,16 +118,13 @@ impl_primitive! {
     [f32 f64]
 }
 
-impl<const VERSION: u32> Formula<VERSION> for bool {
-    const SCHEMA: crate::version::Schema = crate::version::Schema::new::<Self, VERSION>(
-        crate::version::SchemaKind::Primitive(crate::version::Primitive::Bool),
-    );
+impl Formula<0> for bool {
     type StackSize<const SIZE_BYTES: usize> = ExactSize<1>;
     type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
     const INHABITED: bool = true;
 }
 
-impl<const VERSION: u32> Serialize<bool, VERSION> for bool {
+impl Serialize<bool, 0> for bool {
     #[inline(always)]
     fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
     where
@@ -155,7 +143,7 @@ impl<const VERSION: u32> Serialize<bool, VERSION> for bool {
     }
 }
 
-impl<'de, const VERSION: u32> Deserialize<'de, bool, VERSION> for bool {
+impl<'de> Deserialize<'de, bool, 0> for bool {
     #[inline(always)]
     fn deserialize<D>(mut de: D) -> Result<Self, DeserializeError>
     where

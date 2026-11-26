@@ -96,18 +96,11 @@ where
     };
 }
 
-impl<E, const MIN: usize, const MAX: usize, const VERSION: u32> Formula<VERSION>
-    for List<E, MIN, MAX>
+impl<E, const MIN: usize, const MAX: usize> Formula<0> for List<E, MIN, MAX>
 where
-    E: Element<VERSION> + ?Sized,
+    E: Element<0> + ?Sized,
 {
-    const SCHEMA: crate::version::Schema =
-        crate::version::Schema::new::<Self, VERSION>(crate::version::SchemaKind::List {
-            element: E::SCHEMA,
-            min: MIN,
-            max: MAX,
-        });
-    type StackSize<const SIZE_BYTES: usize> = ListStackSize<E, MIN, MAX, SIZE_BYTES, VERSION>;
-    type HeapSize<const SIZE_BYTES: usize> = ListHeapSize<E, MIN, MAX, SIZE_BYTES, VERSION>;
+    type StackSize<const SIZE_BYTES: usize> = ListStackSize<E, MIN, MAX, SIZE_BYTES, 0>;
+    type HeapSize<const SIZE_BYTES: usize> = ListHeapSize<E, MIN, MAX, SIZE_BYTES, 0>;
     const INHABITED: bool = E::INHABITED || MIN == 0;
 }

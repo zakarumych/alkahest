@@ -1,7 +1,6 @@
 use alkahest_core::{
-    Deserialize, DeserializeError, Deserializer, Element, ExactSize, Field, Formula, Lazy, List,
-    Primitive, Schema, SchemaKind, Serialize, Serializer, SizeBound, Sizes, manual_size, schema,
-    stack_size_versioned,
+    Deserialize, DeserializeError, Deserializer, Element, ExactSize, Formula, Lazy, List,
+    Serialize, Serializer, SizeBound, Sizes, manual_size, stack_size_versioned,
 };
 
 #[cfg(feature = "alloc")]
@@ -15,15 +14,12 @@ macro_rules! word_version {
             type StackSize<const SIZE_BYTES: usize> = ExactSize<{ size_of::<$wire>() }>;
             type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
             const INHABITED: bool = true;
-            const SCHEMA: Schema = Schema::new::<Self, $version>(SchemaKind::Primitive(
-                Primitive::Unsigned(size_of::<$wire>() as u8),
-            ));
         }
 
         impl Serialize<Word, $version> for Value {
             fn serialize<S: Serializer>(&self, mut serializer: S) -> Result<(), S::Error> {
                 let value = <$wire>::try_from(self.0).unwrap();
-                serializer.write_direct_versioned::<$wire, _, $version>(&value)
+                serializer.write_direct_versioned::<$wire, _, 0>(&value)
             }
 
             fn size_hint<const SIZE_BYTES: usize>(&self) -> Option<Sizes> {
@@ -36,7 +32,7 @@ macro_rules! word_version {
                 mut deserializer: D,
             ) -> Result<Self, DeserializeError> {
                 deserializer
-                    .read_value_versioned::<$wire, $wire, $version>()
+                    .read_value_versioned::<$wire, $wire, 0>()
                     .map(|v| Self(v.into()))
             }
 
@@ -54,6 +50,7 @@ macro_rules! word_version {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Value(u16);
 
+word_version!(0, u16);
 word_version!(1, u8);
 word_version!(2, u16);
 
@@ -63,10 +60,6 @@ impl Formula<7> for Root {
     type StackSize<const SIZE_BYTES: usize> = <Word as Formula<2>>::StackSize<SIZE_BYTES>;
     type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
     const INHABITED: bool = true;
-    const SCHEMA: Schema = Schema::new::<Self, 7>(SchemaKind::Record(&[Field {
-        name: "word",
-        element: <Word as Element<2>>::SCHEMA,
-    }]));
 }
 
 impl Serialize<Root, 7> for Value {
@@ -144,13 +137,7 @@ fn explicit_version_selects_layout_at_every_address_width() {
 }
 
 #[test]
-fn root_selects_child_version_from_static_metadata() {
-    let root = schema::<Root, 7>();
-    assert_eq!(root.version, 7);
-    let SchemaKind::Record(fields) = root.kind else {
-        panic!("record schema required")
-    };
-    assert_eq!((fields[0].element.schema)().version, 2);
+fn root_selects_child_version_from_its_codec() {
     let mut bytes = [0; 32];
     let value = Value(513);
     let len = alkahest_core::serialize_at_version::<Root, _, 7>(&value, &mut bytes).unwrap();
@@ -167,14 +154,14 @@ fn root_selects_child_version_from_static_metadata() {
 
 #[test]
 #[cfg(feature = "alloc")]
-fn containers_indirection_and_iterator_keep_selected_version() {
+fn containers_indirection_and_iterator_use_version_zero() {
     let mut bytes = [0; 128];
     let array = [Value(257), Value(514), Value(771)];
     let value = (array, Some(Value(1028)));
     type Container = ([Word; 3], Option<Word>);
-    let len = alkahest_core::serialize_at_version::<Container, _, 2>(&value, &mut bytes).unwrap();
+    let len = alkahest_core::serialize_at_version::<Container, _, 0>(&value, &mut bytes).unwrap();
     let decoded =
-        alkahest_core::deserialize_at_version::<Container, ([Value; 3], Option<Value>), 2>(
+        alkahest_core::deserialize_at_version::<Container, ([Value; 3], Option<Value>), 0>(
             &bytes[..len],
         )
         .unwrap();
@@ -182,19 +169,18 @@ fn containers_indirection_and_iterator_keep_selected_version() {
 
     type Pointer = (Indirect<Word>, u8);
     let value = (Value(1285), 9u8);
-    let len = alkahest_core::serialize_at_version::<Pointer, _, 2>(&value, &mut bytes).unwrap();
+    let len = alkahest_core::serialize_at_version::<Pointer, _, 0>(&value, &mut bytes).unwrap();
     let decoded =
-        alkahest_core::deserialize_at_version::<Pointer, (Value, u8), 2>(&bytes[..len]).unwrap();
+        alkahest_core::deserialize_at_version::<Pointer, (Value, u8), 0>(&bytes[..len]).unwrap();
     assert_eq!(decoded, value);
-    assert!(<Indirect<Word> as Element<2>>::SCHEMA.indirect);
 
     let values = alkahest_core::MakeIter(|| array.into_iter());
-    let len = alkahest_core::serialize_at_version::<List<Word>, _, 2>(&values, &mut bytes).unwrap();
+    let len = alkahest_core::serialize_at_version::<List<Word>, _, 0>(&values, &mut bytes).unwrap();
     let decoded =
-        alkahest_core::deserialize_at_version::<List<Word>, Vec<Value>, 2>(&bytes[..len]).unwrap();
+        alkahest_core::deserialize_at_version::<List<Word>, Vec<Value>, 0>(&bytes[..len]).unwrap();
     assert_eq!(decoded, array);
     let mut place = vec![Value(0); 5];
-    alkahest_core::deserialize_in_place_at_version::<List<Word>, _, 2>(&mut place, &bytes[..len])
+    alkahest_core::deserialize_in_place_at_version::<List<Word>, _, 0>(&mut place, &bytes[..len])
         .unwrap();
     assert_eq!(place, array);
 }
@@ -212,8 +198,8 @@ fn lazy_and_packet_paths_keep_selected_version() {
     assert_eq!(place, value);
 
     let len =
-        alkahest_core::serialize_at_version::<List<Word>, _, 2>(&[value], &mut bytes).unwrap();
-    let lazy = alkahest_core::deserialize_at_version::<List<Word>, Lazy<'_, List<Word>, 2>, 2>(
+        alkahest_core::serialize_at_version::<List<Word>, _, 0>(&[value], &mut bytes).unwrap();
+    let lazy = alkahest_core::deserialize_at_version::<List<Word>, Lazy<'_, List<Word>, 0>, 0>(
         &bytes[..len],
     )
     .unwrap();
@@ -243,21 +229,21 @@ fn lazy_and_packet_paths_keep_selected_version() {
 fn variable_packet_and_nested_indirect_children_roundtrip() {
     let mut bytes = [0; 128];
     let values = [Value(257), Value(514), Value(771)];
-    let len = alkahest_core::pack_at_version::<List<Word>, _, 2>(&values, &mut bytes).unwrap();
+    let len = alkahest_core::pack_at_version::<List<Word>, _, 0>(&values, &mut bytes).unwrap();
     assert_eq!(
-        alkahest_core::pack_size_at_version::<List<Word>, _, 2>(&values),
+        alkahest_core::pack_size_at_version::<List<Word>, _, 0>(&values),
         len
     );
     let (decoded, consumed) =
-        alkahest_core::unpack_at_version::<List<Word>, Vec<Value>, 2>(&bytes).unwrap();
+        alkahest_core::unpack_at_version::<List<Word>, Vec<Value>, 0>(&bytes).unwrap();
     assert_eq!(decoded, values);
     assert_eq!(consumed, len);
 
     type Nested = (Indirect<List<Indirect<Word>>>, u8);
     let value = (values, 5u8);
-    let len = alkahest_core::serialize_at_version::<Nested, _, 2>(&value, &mut bytes).unwrap();
+    let len = alkahest_core::serialize_at_version::<Nested, _, 0>(&value, &mut bytes).unwrap();
     let decoded =
-        alkahest_core::deserialize_at_version::<Nested, (Vec<Value>, u8), 2>(&bytes[..len])
+        alkahest_core::deserialize_at_version::<Nested, (Vec<Value>, u8), 0>(&bytes[..len])
             .unwrap();
     assert_eq!(decoded, (values.to_vec(), 5));
 }
@@ -270,5 +256,25 @@ fn default_version_entry_points_stay_usable() {
         alkahest_core::deserialize::<u16, u16>(&bytes[..len]).unwrap(),
         42
     );
-    assert_eq!(schema::<u16, 0>().version, 0);
+}
+
+#[test]
+fn builtins_and_aliases_select_version_zero() {
+    fn formula<F: Formula + ?Sized>() {}
+    fn element<E: Element + ?Sized>() {}
+    formula::<u32>();
+    formula::<bool>();
+    formula::<()>();
+    formula::<alkahest_core::Str>();
+    formula::<alkahest_core::Never>();
+    formula::<List<u8>>();
+    formula::<Option<u8>>();
+    formula::<(u8, u16)>();
+    element::<[u8; 3]>();
+    element::<[u8]>();
+    #[cfg(feature = "alloc")]
+    {
+        element::<Vec<u8>>();
+        element::<String>();
+    }
 }
