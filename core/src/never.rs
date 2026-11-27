@@ -7,33 +7,25 @@ use crate::{
 /// A type that can never be constructed, used to represent a formula that is never inhabited.
 pub type Never = core::convert::Infallible;
 
-impl Formula<0> for Never {
+impl Formula for Never {
     type StackSize<const SIZE_BYTES: usize> = ExactSize<0>;
     type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
 
     const INHABITED: bool = false;
 }
 
-/// Never can be serialized with any formula because it never happens.
-/// This allows the following code to compile:
+/// `Never` satisfies the serialization bound for any formula. For example,
+/// an `Option<Never>` can encode the `None` case of an `Option<u16>` formula.
 ///
 /// ```
-/// #[derive(Formula)]
-/// enum F {
-///   A(u8),
-///   B(u16),
-/// }
+/// use alkahest_core::{Never, small};
 ///
-/// #[derive(Serialize)]
-/// #[alkahest(F)]
-/// enum S {
-///   A(u8),
-///   B(Never),
-/// }
+/// let mut bytes = [0xff; 1];
+/// let written = small::serialize::<Option<u16>, _>(&None::<Never>, &mut bytes);
+/// assert_eq!(written, Ok(1));
+/// assert_eq!(bytes, [0]);
 /// ```
-///
-/// Since `S::B` may never be constructed, the `A` variant is the only one to be serialized.
-impl<F: Formula<VERSION> + ?Sized, const VERSION: u32> Serialize<F, VERSION> for Never {
+impl<F: Formula + ?Sized> Serialize<F> for Never {
     #[inline]
     fn serialize<S>(&self, _serializer: S) -> Result<(), S::Error>
     where
@@ -50,7 +42,7 @@ impl<F: Formula<VERSION> + ?Sized, const VERSION: u32> Serialize<F, VERSION> for
 
 /// Anything can be deserialized from `Never` formula,
 /// because it is never exists in data, so deserialization of it never happens.
-impl<'de> Deserialize<'de, Never, 0> for Never {
+impl<'de> Deserialize<'de, Never> for Never {
     #[inline]
     fn deserialize<D>(_deserializer: D) -> Result<Self, DeserializeError>
     where

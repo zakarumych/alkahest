@@ -24,10 +24,10 @@ where
     }
 }
 
-impl<E, T, F, I> Serialize<List<E>, 0> for MakeIter<F>
+impl<E, T, F, I> Serialize<List<E>> for MakeIter<F>
 where
-    E: Element<0> + ?Sized,
-    T: Serialize<E::Formula, 0>,
+    E: Element + ?Sized,
+    T: Serialize<E::Formula>,
     F: Fn() -> I,
     I: IntoIterator<Item = T>,
 {
@@ -41,7 +41,10 @@ where
             let len_addr = simple_try!(serializer.reserve_usize());
             let mut count = 0usize;
             for item in iter {
-                simple_try!(E::serialize(&item, &mut serializer));
+                simple_try!(E::serialize_slice(
+                    core::slice::from_ref(&item),
+                    &mut serializer
+                ));
                 count += 1;
             }
             serializer.write_reserved_usize(len_addr, count);
@@ -81,7 +84,7 @@ where
         //             return Some(sizes);
         //         }
 
-        //         match const { (stack_size_versioned::<E, SIZE_BYTES, 0>(), heap_size_versioned::<E, SIZE_BYTES, 0>()) } {
+        //         match const { (stack_size::<E, SIZE_BYTES>(), heap_size::<E, SIZE_BYTES>()) } {
         //             (SizeBound::Exact(max_stack), SizeBound::Exact(heap_size)) => {
         //                 sizes.add_stack(len * max_stack);
         //                 sizes.add_heap(len * heap_size);
@@ -99,10 +102,10 @@ where
 
         // for _ in 0..4 {
         //     if let Some(next) = iter.next() {
-        //         sizes += simple_some!(size_hint_padded_versioned::<E, T, SIZE_BYTES, 0>(&item));
+        //         sizes += simple_some!(size_hint_padded::<E, T, SIZE_BYTES>(&item));
         //         item = next;
         //     } else {
-        //         sizes += simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, 0>(&item));
+        //         sizes += simple_some!(size_hint::<E, T, SIZE_BYTES>(&item));
         //         return Some(sizes);
         //     }
         // }

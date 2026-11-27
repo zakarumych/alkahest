@@ -130,13 +130,72 @@ fn hostile_vector_lengths_are_rejected_before_allocation() {
 }
 
 #[test]
-fn bounded_vector_accepts_omitted_final_padding() {
+fn bounded_list_uses_full_element_slots() {
+    type F = List<Option<u32>>;
     let source = vec![Some(7u32), None];
-    let mut buffer = [0; 16];
-    let len = serialize::<List<Option<u32>>, _, 1>(&source, &mut buffer).expect("serialize list");
-    let result: Vec<Option<u32>> =
-        deserialize::<List<Option<u32>>, _, 1>(&buffer[..len]).expect("deserialize list");
+    let mut buffer = [0xa5; 11];
+    let len = serialize::<F, _, 1>(&source, &mut buffer).expect("serialize list");
+    assert_eq!(len, buffer.len());
+    assert_eq!(buffer, [0, 0xa5, 0xa5, 0xa5, 0xa5, 1, 7, 0, 0, 0, 2]);
+    let result: Vec<Option<u32>> = deserialize::<F, _, 1>(&buffer).expect("deserialize list");
     assert_eq!(result, source);
+
+    let mut streamed = [0xa5; 11];
+    let iter = alkahest_core::MakeIter(|| source.iter().copied());
+    assert_eq!(serialize::<F, _, 1>(&iter, &mut streamed), Ok(len));
+    assert_eq!(streamed, buffer);
+    let lazy: Lazy<'_, F> = deserialize::<F, _, 1>(&buffer).unwrap();
+    assert_eq!(
+        lazy.iter::<Option<u32>>()
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
+        source
+    );
+
+    let truncated = &buffer[1..];
+    assert!(matches!(
+        deserialize::<F, Vec<Option<u32>>, 1>(truncated),
+        Err(DeserializeError::WrongLength)
+    ));
+    let lazy: Lazy<'_, F> = deserialize::<F, _, 1>(truncated).unwrap();
+    assert!(matches!(
+        lazy.iter::<Option<u32>>(),
+        Err(DeserializeError::WrongLength)
+    ));
+}
+
+#[test]
+fn array_read_consumes_only_its_slots() {
+    type F = (u8, [u16; 2], u8);
+    struct Fields(F);
+
+    impl<'de> alkahest_core::Deserialize<'de, F> for Fields {
+        fn deserialize<D: alkahest_core::Deserializer<'de>>(
+            mut de: D,
+        ) -> Result<Self, DeserializeError> {
+            let prefix = de.read_byte()?;
+            let mut items = [0; 2];
+            let mut slots = items.iter_mut();
+            de.read_slice::<u16, u16>(2, |item| *slots.next().unwrap() = item)?;
+            let suffix = de.read_byte()?;
+            Ok(Self((prefix, items, suffix)))
+        }
+
+        fn deserialize_in_place<D: alkahest_core::Deserializer<'de>>(
+            &mut self,
+            de: D,
+        ) -> Result<(), DeserializeError> {
+            *self = Self::deserialize(de)?;
+            Ok(())
+        }
+    }
+
+    let value = (3, [0x1122, 0x3344], 5);
+    let mut buffer = [0; 6];
+    assert_eq!(serialize::<F, F, 1>(&value, &mut buffer), Ok(6));
+    assert_eq!(buffer, [3, 0x44, 0x33, 0x22, 0x11, 5]);
+    assert_eq!(deserialize::<F, Fields, 1>(&buffer).unwrap().0, value);
 }
 
 #[test]
@@ -237,6 +296,7 @@ fn bounded_fields_use_trivial_layout_in_trivial_tuples() {
 }
 
 #[test]
+#[allow(clippy::type_complexity)]
 fn nested_bounded_fields_and_arrays_keep_trivial_layout() {
     type F = ((Option<u32>, u8), alkahest_core::Array<Option<u32>, 2>);
     let source = ((Some(0x01020304u32), 7u8), [None, Some(0x05060708)]);

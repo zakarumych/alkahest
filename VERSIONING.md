@@ -1,5 +1,9 @@
 # Explicit formula versions
 
+Design reference for future implementation. The APIs, syntax and tools below
+describe the proposed versioning contract. The current library uses unversioned
+formulas and codecs.
+
 `Formula<VERSION>`, `Serialize<F, VERSION>` and
 `Deserialize<'de, F, VERSION>` select a wire contract at compile time. The
 version is a `u32`, with `0` as the default. `Element`, `AsFormula`, `Mixture`
@@ -274,6 +278,11 @@ are pruned from current source. Verification against trusted baseline source
 must preserve retained histories and published promises. Source verification
 runs separately from the initial receive-version comparison; receiving bytes
 never traverses a schema graph.
+
+When replacing a published forward interval with an overlapping successor,
+each published reader in the old interval needs a retained compatible writer
+in the overlap. A disjoint successor above the old interval needs no such
+witness.
 
 ## Explicit codec entry points
 

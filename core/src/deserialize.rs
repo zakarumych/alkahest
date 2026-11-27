@@ -2,7 +2,7 @@ use core::{fmt, str::Utf8Error};
 
 use crate::{
     cold_err,
-    element::{Element, stack_size_versioned},
+    element::{Element, stack_size},
     formula::{Formula, SizeBound},
     serialize::{trivial_padded_size, trivial_size},
 };
@@ -66,59 +66,25 @@ pub trait Deserializer<'de> {
 
     fn read_usize(&mut self) -> Result<usize, DeserializeError>;
 
-    #[inline(always)]
     fn read_value<F, T>(&mut self) -> Result<T, DeserializeError>
     where
         F: Formula + ?Sized,
-        T: Deserialize<'de, F>,
-    {
-        self.read_value_versioned::<F, T, 0>()
-    }
-    /// Uses the explicit formula version for this value or slice.
-    fn read_value_versioned<F, T, const VERSION: u32>(&mut self) -> Result<T, DeserializeError>
-    where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION>;
+        T: Deserialize<'de, F>;
 
-    #[inline(always)]
     fn read_slice<F, T>(&mut self, len: usize, push: impl FnMut(T)) -> Result<(), DeserializeError>
     where
         F: Formula + ?Sized,
-        T: Deserialize<'de, F>,
-    {
-        self.read_slice_versioned::<F, T, 0>(len, push)
-    }
-    /// Uses the explicit formula version for this value or slice.
-    fn read_slice_versioned<F, T, const VERSION: u32>(
-        &mut self,
-        len: usize,
-        push: impl FnMut(T),
-    ) -> Result<(), DeserializeError>
-    where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION>;
+        T: Deserialize<'de, F>;
 
     /// Reads and deserializes field from the input buffer in-place.
     ///
     /// # Errors
     ///
     /// Returns `DeserializeError` if deserialization fails.
-    #[inline(always)]
     fn read_value_in_place<F, T>(&mut self, place: &mut T) -> Result<(), DeserializeError>
     where
         F: Formula + ?Sized,
-        T: Deserialize<'de, F> + ?Sized,
-    {
-        self.read_value_in_place_versioned::<F, T, 0>(place)
-    }
-    /// Uses the explicit formula version for this value or slice.
-    fn read_value_in_place_versioned<F, T, const VERSION: u32>(
-        &mut self,
-        place: &mut T,
-    ) -> Result<(), DeserializeError>
-    where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION> + ?Sized;
+        T: Deserialize<'de, F> + ?Sized;
 
     #[doc(hidden)]
     fn input(&self) -> &'de [u8];
@@ -130,11 +96,9 @@ pub trait Deserializer<'de> {
     fn size_bytes(&self) -> usize;
 }
 
-/// Deserializes values using formula `F` at the selected `VERSION`.
-///
-/// The caller selects the version; no version tag is read from the byte stream.
-/// Version zero is the default.
-pub trait Deserialize<'de, F: Formula<VERSION> + ?Sized, const VERSION: u32 = 0> {
+/// Trait for types that can be deserialized
+/// from raw bytes with specified `F: `[`Formula`].
+pub trait Deserialize<'de, F: ?Sized> {
     /// Deserializes value provided deserializer.
     /// Returns deserialized value and the number of bytes consumed from
     /// the and of input.
@@ -162,6 +126,29 @@ pub trait Deserialize<'de, F: Formula<VERSION> + ?Sized, const VERSION: u32 = 0>
     fn deserialize_in_place<D>(&mut self, deserializer: D) -> Result<(), DeserializeError>
     where
         D: Deserializer<'de>;
+}
+
+fn read_trivial_slice<'de, F, T, const SIZE_BYTES: usize>(
+    deserializer: &mut impl Deserializer<'de>,
+    len: usize,
+    stride: usize,
+    mut push: impl FnMut(T),
+) -> Result<(), DeserializeError>
+where
+    F: Formula + ?Sized,
+    T: Deserialize<'de, F>,
+{
+    let size = len
+        .checked_mul(stride)
+        .ok_or(DeserializeError::WrongLength)?;
+    let mut slots = simple_try!(deserializer.read_bytes(size));
+    for _ in 0..len {
+        let (rest, slot) = slots.split_at(slots.len() - stride);
+        let de = TrivialDeserializer::<SIZE_BYTES>::new(slot);
+        push(simple_try!(T::deserialize(de)));
+        slots = rest;
+    }
+    Ok(())
 }
 
 /// Deserializer from raw bytes.
@@ -194,11 +181,11 @@ impl<'de, const SIZE_BYTES: usize> ComplexDeserializer<'de, SIZE_BYTES> {
     }
 
     #[inline(always)]
-    fn skip_padding<F, const VERSION: u32>(&mut self, new_len: &mut usize)
+    fn skip_padding<F>(&mut self, new_len: &mut usize)
     where
-        F: Formula<VERSION> + ?Sized,
+        F: Formula + ?Sized,
     {
-        match const { stack_size_versioned::<F, SIZE_BYTES, VERSION>() } {
+        match const { stack_size::<F, SIZE_BYTES>() } {
             SizeBound::Bounded(max_stack) => {
                 debug_assert!(*new_len >= self.input.len().saturating_sub(max_stack));
 
@@ -310,15 +297,15 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for ComplexDeserializer<'de
     ///
     /// Returns `DeserializeError` if deserialization fails.
     #[inline(always)]
-    fn read_value_versioned<F, T, const VERSION: u32>(&mut self) -> Result<T, DeserializeError>
+    fn read_value<F, T>(&mut self) -> Result<T, DeserializeError>
     where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION>,
+        F: Formula + ?Sized,
+        T: Deserialize<'de, F>,
     {
         #[cfg(debug_assertions)]
         self.debug_validate();
 
-        if let Some(trivial_size) = const { trivial_size::<F, SIZE_BYTES, VERSION>() } {
+        if let Some(trivial_size) = const { trivial_size::<F, SIZE_BYTES>() } {
             // Switch to trivial layout deserialization.
 
             if trivial_size > self.input.len() {
@@ -329,7 +316,7 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for ComplexDeserializer<'de
             let tail = &self.input[at..][..trivial_size];
 
             let de = TrivialDeserializer::<SIZE_BYTES>::new(tail);
-            let value = simple_try!(<T as Deserialize<F, VERSION>>::deserialize(de));
+            let value = simple_try!(<T as Deserialize<F>>::deserialize(de));
 
             self.input = &self.input[..at];
 
@@ -338,40 +325,29 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for ComplexDeserializer<'de
 
         let mut new_len: usize = 0;
         let de = TrackingDeserializer::<SIZE_BYTES>::new(self.input, &mut new_len);
-        let value = simple_try!(<T as Deserialize<'de, F, VERSION>>::deserialize(de));
+        let value = simple_try!(<T as Deserialize<'de, F>>::deserialize(de));
 
-        self.skip_padding::<F, VERSION>(&mut new_len);
+        self.skip_padding::<F>(&mut new_len);
 
         self.input = &self.input[..new_len];
         Ok(value)
     }
 
-    fn read_slice_versioned<F, T, const VERSION: u32>(
+    fn read_slice<F, T>(
         &mut self,
         len: usize,
         mut push: impl FnMut(T),
     ) -> Result<(), DeserializeError>
     where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION>,
+        F: Formula + ?Sized,
+        T: Deserialize<'de, F>,
     {
-        if let Some(trivial_size) = const { trivial_padded_size::<F, SIZE_BYTES, VERSION>() } {
-            let slice_size = trivial_size * len;
-
-            let at = self.input.len() - slice_size;
-            let slice_input = &self.input[at..];
-
-            for chunk in slice_input.chunks_exact(trivial_size).rev() {
-                let de = TrivialDeserializer::<SIZE_BYTES>::new(chunk);
-                let item = simple_try!(<T as Deserialize<'de, F, VERSION>>::deserialize(de));
-                push(item);
-            }
-
-            return Ok(());
+        if let Some(trivial_size) = const { trivial_padded_size::<F, SIZE_BYTES>() } {
+            return read_trivial_slice::<F, T, SIZE_BYTES>(self, len, trivial_size, push);
         }
 
         for _ in 0..len {
-            let value = simple_try!(self.read_value_versioned::<F, T, VERSION>());
+            let value = simple_try!(self.read_value::<F, T>());
             push(value);
         }
 
@@ -384,18 +360,15 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for ComplexDeserializer<'de
     ///
     /// Returns `DeserializeError` if deserialization fails.
     #[inline]
-    fn read_value_in_place_versioned<F, T, const VERSION: u32>(
-        &mut self,
-        place: &mut T,
-    ) -> Result<(), DeserializeError>
+    fn read_value_in_place<F, T>(&mut self, place: &mut T) -> Result<(), DeserializeError>
     where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION> + ?Sized,
+        F: Formula + ?Sized,
+        T: Deserialize<'de, F> + ?Sized,
     {
         #[cfg(debug_assertions)]
         self.debug_validate();
 
-        if let Some(trivial_size) = const { trivial_size::<F, SIZE_BYTES, VERSION>() } {
+        if let Some(trivial_size) = const { trivial_size::<F, SIZE_BYTES>() } {
             // Switch to trivial layout deserialization.
 
             if trivial_size > self.input.len() {
@@ -405,7 +378,7 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for ComplexDeserializer<'de
             let at = self.input.len() - trivial_size;
             let tail = &self.input[at..][..trivial_size];
 
-            simple_try!(<T as Deserialize<F, VERSION>>::deserialize_in_place(
+            simple_try!(<T as Deserialize<F>>::deserialize_in_place(
                 place,
                 TrivialDeserializer::<SIZE_BYTES>::new(tail),
             ));
@@ -416,12 +389,12 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for ComplexDeserializer<'de
         }
 
         let mut new_len: usize = 0;
-        simple_try!(<T as Deserialize<'de, F, VERSION>>::deserialize_in_place(
+        simple_try!(<T as Deserialize<'de, F>>::deserialize_in_place(
             place,
             TrackingDeserializer::<SIZE_BYTES>::new(self.input, &mut new_len),
         ));
 
-        self.skip_padding::<F, VERSION>(&mut new_len);
+        self.skip_padding::<F>(&mut new_len);
 
         self.input = &self.input[..new_len];
         Ok(())
@@ -536,24 +509,20 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for TrackingDeserializer<'d
     ///
     /// Returns `DeserializeError` if deserialization fails.
     #[inline(always)]
-    fn read_value_versioned<F, T, const VERSION: u32>(&mut self) -> Result<T, DeserializeError>
+    fn read_value<F, T>(&mut self) -> Result<T, DeserializeError>
     where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION>,
+        F: Formula + ?Sized,
+        T: Deserialize<'de, F>,
     {
-        self.inner.read_value_versioned::<F, T, VERSION>()
+        self.inner.read_value()
     }
 
-    fn read_slice_versioned<F, T, const VERSION: u32>(
-        &mut self,
-        len: usize,
-        push: impl FnMut(T),
-    ) -> Result<(), DeserializeError>
+    fn read_slice<F, T>(&mut self, len: usize, push: impl FnMut(T)) -> Result<(), DeserializeError>
     where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION>,
+        F: Formula + ?Sized,
+        T: Deserialize<'de, F>,
     {
-        self.inner.read_slice_versioned::<F, T, VERSION>(len, push)
+        self.inner.read_slice(len, push)
     }
 
     /// Reads and deserializes field from the input buffer in-place.
@@ -562,16 +531,12 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for TrackingDeserializer<'d
     ///
     /// Returns `DeserializeError` if deserialization fails.
     #[inline(always)]
-    fn read_value_in_place_versioned<F, T, const VERSION: u32>(
-        &mut self,
-        place: &mut T,
-    ) -> Result<(), DeserializeError>
+    fn read_value_in_place<F, T>(&mut self, place: &mut T) -> Result<(), DeserializeError>
     where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION> + ?Sized,
+        F: Formula + ?Sized,
+        T: Deserialize<'de, F> + ?Sized,
     {
-        self.inner
-            .read_value_in_place_versioned::<F, T, VERSION>(place)
+        self.inner.read_value_in_place(place)
     }
 
     #[inline(always)]
@@ -618,7 +583,10 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for TrivialDeserializer<'de
     /// Advances the input buffer.
     #[inline(always)]
     fn read_bytes(&mut self, len: usize) -> Result<&'de [u8], DeserializeError> {
-        let (head, tail) = self.input.split_at(len);
+        let (head, tail) = self
+            .input
+            .split_at_checked(len)
+            .ok_or(DeserializeError::WrongLength)?;
         self.input = tail;
         Ok(head)
     }
@@ -661,18 +629,19 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for TrivialDeserializer<'de
     /// # Errors
     ///
     /// Returns `DeserializeError` if deserialization fails.
-    fn read_value_versioned<F, T, const VERSION: u32>(&mut self) -> Result<T, DeserializeError>
+    #[inline(always)]
+    fn read_value<F, T>(&mut self) -> Result<T, DeserializeError>
     where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION>,
+        F: Formula + ?Sized,
+        T: Deserialize<'de, F>,
     {
-        if let Some(trivial_size) = const { trivial_padded_size::<F, SIZE_BYTES, VERSION>() } {
+        if let Some(trivial_size) = const { trivial_padded_size::<F, SIZE_BYTES>() } {
             // Switch to trivial layout serialization.
             let (head, tail) = self.input.split_at(trivial_size);
             self.input = tail;
 
             let de = TrivialDeserializer::<SIZE_BYTES>::new(head);
-            let value = simple_try!(<T as Deserialize<F, VERSION>>::deserialize(de));
+            let value = simple_try!(<T as Deserialize<F>>::deserialize(de));
 
             return Ok(value);
         }
@@ -680,32 +649,21 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for TrivialDeserializer<'de
         unreachable!()
     }
 
-    fn read_slice_versioned<F, T, const VERSION: u32>(
+    fn read_slice<F, T>(
         &mut self,
         len: usize,
         mut push: impl FnMut(T),
     ) -> Result<(), DeserializeError>
     where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION>,
+        F: Formula + ?Sized,
+        T: Deserialize<'de, F>,
     {
-        if let Some(trivial_size) = const { trivial_padded_size::<F, SIZE_BYTES, VERSION>() } {
-            let slice_size = trivial_size * len;
-
-            let at = self.input.len() - slice_size;
-            let slice_input = &self.input[at..];
-
-            for chunk in slice_input.chunks_exact(trivial_size).rev() {
-                let de = TrivialDeserializer::<SIZE_BYTES>::new(chunk);
-                let item = simple_try!(<T as Deserialize<'de, F, VERSION>>::deserialize(de));
-                push(item);
-            }
-
-            return Ok(());
+        if let Some(trivial_size) = const { trivial_padded_size::<F, SIZE_BYTES>() } {
+            return read_trivial_slice::<F, T, SIZE_BYTES>(self, len, trivial_size, push);
         }
 
         for _ in 0..len {
-            let value = simple_try!(self.read_value_versioned::<F, T, VERSION>());
+            let value = simple_try!(self.read_value::<F, T>());
             push(value);
         }
 
@@ -717,23 +675,19 @@ impl<'de, const SIZE_BYTES: usize> Deserializer<'de> for TrivialDeserializer<'de
     /// # Errors
     ///
     /// Returns `DeserializeError` if deserialization fails.
-    fn read_value_in_place_versioned<F, T, const VERSION: u32>(
-        &mut self,
-        place: &mut T,
-    ) -> Result<(), DeserializeError>
+    #[inline(always)]
+    fn read_value_in_place<F, T>(&mut self, place: &mut T) -> Result<(), DeserializeError>
     where
-        F: Formula<VERSION> + ?Sized,
-        T: Deserialize<'de, F, VERSION> + ?Sized,
+        F: Formula + ?Sized,
+        T: Deserialize<'de, F> + ?Sized,
     {
-        if let Some(trivial_size) = const { trivial_padded_size::<F, SIZE_BYTES, VERSION>() } {
+        if let Some(trivial_size) = const { trivial_padded_size::<F, SIZE_BYTES>() } {
             // Switch to trivial layout serialization.
             let (head, tail) = self.input.split_at(trivial_size);
             self.input = tail;
 
             let de = TrivialDeserializer::<SIZE_BYTES>::new(head);
-            simple_try!(<T as Deserialize<F, VERSION>>::deserialize_in_place(
-                place, de
-            ));
+            simple_try!(<T as Deserialize<F>>::deserialize_in_place(place, de));
 
             return Ok(());
         }
@@ -782,27 +736,16 @@ where
     F: Formula + ?Sized,
     T: Deserialize<'de, F>,
 {
-    deserialize_at_version::<F, T, SIZE_BYTES, 0>(input)
-}
-/// Version-selecting form of [`deserialize`]. Uses `VERSION` without compatibility checks or a version tag.
-#[inline(always)]
-pub fn deserialize_at_version<'de, F, T, const SIZE_BYTES: usize, const VERSION: u32>(
-    input: &'de [u8],
-) -> Result<T, DeserializeError>
-where
-    F: Formula<VERSION> + ?Sized,
-    T: Deserialize<'de, F, VERSION>,
-{
-    if let Some(trivial_size) = const { trivial_size::<F, SIZE_BYTES, VERSION>() } {
+    if let Some(trivial_size) = const { trivial_size::<F, SIZE_BYTES>() } {
         if input.len() < trivial_size {
             return cold_err(DeserializeError::WrongLength);
         }
         let de = TrivialDeserializer::<SIZE_BYTES>::new(&input[..trivial_size]);
-        return <T as Deserialize<F, VERSION>>::deserialize(de);
+        return <T as Deserialize<F>>::deserialize(de);
     }
 
     let de = ComplexDeserializer::<SIZE_BYTES>::new(input);
-    <T as Deserialize<F, VERSION>>::deserialize(de)
+    <T as Deserialize<F>>::deserialize(de)
 }
 
 /// Deserializes value from the input.
@@ -826,33 +769,17 @@ where
     F: Formula + ?Sized,
     T: Deserialize<'de, F> + ?Sized,
 {
-    deserialize_in_place_at_version::<F, T, SIZE_BYTES, 0>(place, input)
-}
-/// Version-selecting form of [`deserialize_in_place`]. Uses `VERSION` without compatibility checks or a version tag.
-#[inline(always)]
-pub fn deserialize_in_place_at_version<'de, F, T, const SIZE_BYTES: usize, const VERSION: u32>(
-    place: &mut T,
-    input: &'de [u8],
-) -> Result<(), DeserializeError>
-where
-    F: Formula<VERSION> + ?Sized,
-    T: Deserialize<'de, F, VERSION> + ?Sized,
-{
-    if let Some(trivial_size) = const { trivial_size::<F, SIZE_BYTES, VERSION>() } {
+    if let Some(trivial_size) = const { trivial_size::<F, SIZE_BYTES>() } {
         if input.len() < trivial_size {
             return cold_err(DeserializeError::WrongLength);
         }
         let de = TrivialDeserializer::<SIZE_BYTES>::new(&input[..trivial_size]);
-        simple_try!(<T as Deserialize<F, VERSION>>::deserialize_in_place(
-            place, de
-        ));
+        simple_try!(<T as Deserialize<F>>::deserialize_in_place(place, de));
         return Ok(());
     }
 
     let de = ComplexDeserializer::<SIZE_BYTES>::new(input);
-    simple_try!(<T as Deserialize<F, VERSION>>::deserialize_in_place(
-        place, de
-    ));
+    simple_try!(<T as Deserialize<F>>::deserialize_in_place(place, de));
     Ok(())
 }
 
@@ -910,24 +837,13 @@ macro_rules! fixed_size_module {
             /// # Errors
             ///
             /// Returns `DeserializeError` if deserialization fails.
-            #[inline(always)]
-pub fn deserialize<'de, E, T>(
+            #[inline]
+            pub fn deserialize<'de, E, T>(
                 input: &'de [u8],
             ) -> Result<T, DeserializeError>
             where
                 E: Element + ?Sized,
                 T: Deserialize<'de, E::Formula>,
-            {
-    deserialize_at_version::<E, T, 0>(input)
-}
-            /// Version-selecting form of [`deserialize`]. Uses `VERSION` without compatibility checks or a version tag.
-            #[inline(always)]
-            pub fn deserialize_at_version<'de, E, T, const VERSION: u32>(
-                input: &'de [u8],
-            ) -> Result<T, DeserializeError>
-            where
-                E: Element<VERSION> + ?Sized,
-                T: Deserialize<'de, E::Formula, VERSION>,
             {
                 let mut de = ComplexDeserializer::<$size_bytes>::new(input);
                 E::deserialize(&mut de)
@@ -939,26 +855,14 @@ pub fn deserialize<'de, E, T>(
             /// # Errors
             ///
             /// Returns `DeserializeError` if deserialization fails.
-            #[inline(always)]
-pub fn deserialize_in_place<'de, E, T>(
+            #[inline]
+            pub fn deserialize_in_place<'de, E, T>(
                 place: &mut T,
                 input: &'de [u8],
             ) -> Result<(), DeserializeError>
             where
                 E: Element + ?Sized,
                 T: Deserialize<'de, E::Formula> + ?Sized,
-            {
-    deserialize_in_place_at_version::<E, T, 0>(place, input)
-}
-            /// Version-selecting form of [`deserialize_in_place`]. Uses `VERSION` without compatibility checks or a version tag.
-            #[inline(always)]
-            pub fn deserialize_in_place_at_version<'de, E, T, const VERSION: u32>(
-                place: &mut T,
-                input: &'de [u8],
-            ) -> Result<(), DeserializeError>
-            where
-                E: Element<VERSION> + ?Sized,
-                T: Deserialize<'de, E::Formula, VERSION> + ?Sized,
             {
                 let mut de = ComplexDeserializer::<$size_bytes>::new(input);
                 simple_try!(E::deserialize_in_place(place, &mut de));

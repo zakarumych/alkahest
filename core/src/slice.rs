@@ -1,15 +1,15 @@
 use crate::{
-    advanced::size_hint_versioned,
-    element::{Element, Indirect, heap_size_versioned, stack_size_versioned},
+    advanced::size_hint_padded,
+    element::{Element, Indirect, heap_size, stack_size},
     formula::SizeBound,
     list::List,
     serialize::{Serialize, Serializer, Sizes},
 };
 
-impl<E, T> Serialize<List<E>, 0> for [T]
+impl<E, T> Serialize<List<E>> for [T]
 where
-    E: Element<0> + ?Sized,
-    T: Serialize<E::Formula, 0>,
+    E: Element + ?Sized,
+    T: Serialize<E::Formula>,
 {
     #[inline]
     fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
@@ -47,22 +47,11 @@ where
             return Some(sizes);
         }
 
-        match const {
+        match const { (stack_size::<E, SIZE_BYTES>(), heap_size::<E, SIZE_BYTES>()) } {
             (
-                stack_size_versioned::<E, SIZE_BYTES, 0>(),
-                heap_size_versioned::<E, SIZE_BYTES, 0>(),
-            )
-        } {
-            (SizeBound::Bounded(max_stack), SizeBound::Exact(heap_size)) => {
-                sizes.add_stack((self.len() - 1) * max_stack);
-                sizes.add_heap(self.len() * heap_size);
-                sizes.stack += simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, 0>(
-                    self.last().unwrap()
-                ))
-                .stack;
-                Some(sizes)
-            }
-            (SizeBound::Exact(max_stack), SizeBound::Exact(heap_size)) => {
+                SizeBound::Bounded(max_stack) | SizeBound::Exact(max_stack),
+                SizeBound::Exact(heap_size),
+            ) => {
                 sizes.add_stack(self.len() * max_stack);
                 sizes.add_heap(self.len() * heap_size);
                 Some(sizes)
@@ -70,16 +59,8 @@ where
             _ => match self.len() {
                 // For short slices, just sum up size hints.
                 0..4 => {
-                    for (index, item) in self.iter().enumerate() {
-                        let mut next =
-                            simple_some!(size_hint_versioned::<E, T, SIZE_BYTES, 0>(item));
-                        if index + 1 < self.len()
-                            && let SizeBound::Bounded(max_stack) =
-                                stack_size_versioned::<E, SIZE_BYTES, 0>()
-                        {
-                            next.stack = max_stack;
-                        }
-                        sizes += next;
+                    for item in self {
+                        sizes += simple_some!(size_hint_padded::<E, T, SIZE_BYTES>(item));
                     }
                     Some(sizes)
                 }
@@ -89,4 +70,4 @@ where
     }
 }
 
-element_alias!(for[E: Element<0>] [E] as Indirect<List<E>>);
+element_alias!(for[E: Element] [E] as Indirect<List<E>>);

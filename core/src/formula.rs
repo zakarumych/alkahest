@@ -112,36 +112,8 @@ impl<const SIZE: usize> SizeType for BoundedSize<SIZE> {
     const VALUE: SizeBound = SizeBound::Bounded(SIZE);
 }
 
-/// A wire layout selected by an explicit version.
-///
-/// Implementations may provide different layouts and child formula versions for
-/// each version.
-/// Each field selects its own version, defaulting to zero. Built-in formulas
-/// implement only version zero, and their elements also select version zero.
-/// Changing a field's selected version requires a version bump of its formula.
-///
-/// Built-in formulas reject unsupported versions:
-///
-/// ```compile_fail
-/// fn needs_v1<F: alkahest_core::Formula<1>>() {}
-/// needs_v1::<u32>();
-/// ```
-///
-/// ```compile_fail
-/// fn needs_v1<F: alkahest_core::Formula<1>>() {}
-/// needs_v1::<alkahest_core::List<u8>>();
-/// ```
-///
-/// ```compile_fail
-/// fn needs_v1<F: alkahest_core::Formula<1>>() {}
-/// needs_v1::<Option<u8>>();
-/// ```
-///
-/// ```compile_fail
-/// fn needs_v1<F: alkahest_core::Formula<1>>() {}
-/// needs_v1::<(u8, u16)>();
-/// ```
-pub trait Formula<const VERSION: u32 = 0>: AsFormula<VERSION> + 'static {
+/// Describes the wire layout of a value.
+pub trait Formula: AsFormula + 'static {
     /// Stack size required for serializing this type.
     type StackSize<const SIZE_BYTES: usize>: SizeType + ?Sized;
 
@@ -155,13 +127,13 @@ pub trait Formula<const VERSION: u32 = 0>: AsFormula<VERSION> + 'static {
 
 /// Type that points at the formula type.
 /// Formula types point to themselves.
-pub trait AsFormula<const VERSION: u32 = 0> {
-    type Formula: Formula<VERSION> + ?Sized;
+pub trait AsFormula {
+    type Formula: Formula + ?Sized;
 }
 
-impl<F, const VERSION: u32> AsFormula<VERSION> for F
+impl<F> AsFormula for F
 where
-    F: Formula<VERSION> + ?Sized,
+    F: Formula + ?Sized,
 {
     type Formula = F;
 }

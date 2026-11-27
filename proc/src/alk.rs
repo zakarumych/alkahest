@@ -1,6 +1,6 @@
 use alkahest_parse::{
-    Annotation, Builtin, Definition, Element, ElementKind, Formula, ImportTree, Module,
-    NamedVariant, Path, Record, Tuple, Variant, Variants,
+    Builtin, Definition, Element, ElementKind, Formula, ImportTree, Module, NamedVariant, Path,
+    Record, Tuple, Variant, Variants,
 };
 use proc_macro2::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream};
 use quote::{ToTokens, TokenStreamExt};
@@ -136,60 +136,7 @@ fn builtin_to_tokens(builtin: Builtin) -> syn::Type {
     })
 }
 
-fn annotation_error(
-    annotations: &[Annotation],
-    context: &str,
-    error: impl std::fmt::Display,
-) -> syn::Error {
-    let location = annotations
-        .first()
-        .zip(annotations.last())
-        .map(|(first, last)| format!(" at bytes {}..{}", first.span.start, last.span.end))
-        .unwrap_or_default();
-    syn::Error::new(
-        Span::call_site(),
-        format!(".alk {context}{location}: {error}"),
-    )
-}
-
-fn attributes(annotations: &[Annotation], context: &str) -> syn::Result<Vec<syn::Attribute>> {
-    annotations
-        .iter()
-        .map(|annotation| {
-            let arguments: TokenStream = annotation
-                .arguments
-                .parse()
-                .map_err(|err| annotation_error(std::slice::from_ref(annotation), context, err))?;
-            Ok(syn::parse_quote!(#[alkahest(#arguments)]))
-        })
-        .collect()
-}
-
-fn field_attributes(element: &Element) -> syn::Result<Vec<syn::Attribute>> {
-    let attrs = attributes(&element.annotations, "field annotation")?;
-    if crate::args::field_default(&attrs)
-        .map_err(|err| annotation_error(&element.annotations, "field annotation", err))?
-        .is_some()
-    {
-        return Err(annotation_error(
-            &element.annotations,
-            "field annotation",
-            "default expressions belong on data-type Deserialize fields, not .alk formula markers",
-        ));
-    }
-    crate::args::field_timeline(&attrs)
-        .map_err(|err| annotation_error(&element.annotations, "field annotation", err))?;
-    Ok(attrs)
-}
-
-fn element_to_tokens(element: &Element, nested: bool) -> syn::Result<syn::Type> {
-    if nested && !element.annotations.is_empty() {
-        return Err(annotation_error(
-            &element.annotations,
-            "nested element annotation",
-            "annotations inside built-in lists, options, or inline tuples are unsupported; annotate the containing field or use a named formula",
-        ));
-    }
+fn element_to_tokens(element: &Element) -> syn::Type {
     let ty = match &element.kind {
         ElementKind::Builtin(builtin) => builtin_to_tokens(*builtin),
         ElementKind::Symbol(symbol) => {
@@ -197,11 +144,11 @@ fn element_to_tokens(element: &Element, nested: bool) -> syn::Result<syn::Type> 
             syn::parse_quote!(#path)
         }
         ElementKind::Option(inner) => {
-            let inner = element_to_tokens(inner, true)?;
+            let inner = element_to_tokens(inner);
             syn::parse_quote!(Option<#inner>)
         }
         ElementKind::List(list) => {
-            let inner = element_to_tokens(&list.element, true)?;
+            let inner = element_to_tokens(&list.element);
             let min = proc_macro2::Literal::u32_unsuffixed(list.min_len);
             let max = proc_macro2::Literal::u32_unsuffixed(list.max_len);
             if list.min_len == list.max_len {
@@ -211,67 +158,41 @@ fn element_to_tokens(element: &Element, nested: bool) -> syn::Result<syn::Type> 
             }
         }
         ElementKind::Tuple(tuple) => {
-            let elements = tuple
-                .elements
-                .iter()
-                .map(|element| element_to_tokens(element, true))
-                .collect::<syn::Result<Vec<_>>>()?;
+            let elements = tuple.elements.iter().map(element_to_tokens);
             syn::parse_quote!((#(#elements,)*))
         }
     };
     if element.indirect {
-        Ok(syn::parse_quote!(::alkahest::Indirect<#ty>))
+        syn::parse_quote!(::alkahest::Indirect<#ty>)
     } else {
-        Ok(ty)
+        ty
     }
 }
 
-fn tuple_fields(tuple: &Tuple, public: bool) -> syn::Result<TokenStream> {
-    let fields = tuple
-        .elements
-        .iter()
-        .map(|element| {
-            let attrs = field_attributes(element)?;
-            let ty = element_to_tokens(element, false)?;
-            Ok(if public {
-                quote::quote!(#(#attrs)* pub #ty)
-            } else {
-                quote::quote!(#(#attrs)* #ty)
-            })
-        })
-        .collect::<syn::Result<Vec<_>>>()?;
-    Ok(quote::quote!((#(#fields,)*)))
+fn tuple_fields(tuple: &Tuple, public: bool) -> TokenStream {
+    let visibility = public.then(|| quote::quote!(pub));
+    let fields = tuple.elements.iter().map(element_to_tokens);
+    quote::quote!((#(#visibility #fields,)*))
 }
 
-fn record_fields(record: &Record, public: bool) -> syn::Result<TokenStream> {
-    let fields = record
-        .fields
-        .iter()
-        .map(|field| {
-            let attrs = field_attributes(&field.element)?;
-            let ty = element_to_tokens(&field.element, false)?;
-            let name = Ident::new(field.name.as_str(), Span::call_site());
-            Ok(if public {
-                quote::quote!(#(#attrs)* pub #name: #ty)
-            } else {
-                quote::quote!(#(#attrs)* #name: #ty)
-            })
-        })
-        .collect::<syn::Result<Vec<_>>>()?;
-    Ok(quote::quote!({#(#fields,)*}))
+fn record_fields(record: &Record, public: bool) -> TokenStream {
+    let visibility = public.then(|| quote::quote!(pub));
+    let fields = record.fields.iter().map(|field| {
+        let ty = element_to_tokens(&field.element);
+        let name = Ident::new(field.name.as_str(), Span::call_site());
+        quote::quote!(#visibility #name: #ty)
+    });
+    quote::quote!({#(#fields,)*})
 }
 
-fn variant_to_tokens(variant: &NamedVariant) -> syn::Result<TokenStream> {
-    let attrs = attributes(&variant.annotations, "variant annotation")?;
-    crate::args::variant_added_in(&attrs)
-        .map_err(|err| annotation_error(&variant.annotations, "variant annotation", err))?;
+fn variant_to_tokens(variant: &NamedVariant) -> TokenStream {
     let name = Ident::new(variant.name.as_str(), Span::call_site());
     let fields = match &variant.variant {
         Variant::Unit => TokenStream::new(),
-        Variant::Tuple(tuple) => tuple_fields(tuple, false)?,
-        Variant::Record(record) => record_fields(record, false)?,
+        Variant::Tuple(tuple) => tuple_fields(tuple, false),
+        Variant::Record(record) => record_fields(record, false),
     };
-    Ok(quote::quote!(#(#attrs)* #name #fields))
+    quote::quote!(#name #fields)
 }
 
 fn make_generics(definition: &Definition) -> syn::Generics {
@@ -290,56 +211,31 @@ fn make_generics(definition: &Definition) -> syn::Generics {
 pub fn definition_to_tokens(definition: &Definition, tokens: &mut TokenStream) -> syn::Result<()> {
     let ident = Ident::new(definition.name.as_str(), Span::call_site());
     let generics = make_generics(definition);
-    let attrs = attributes(&definition.annotations, "formula annotation")?;
     let declaration = match &definition.formula {
-        Formula::Unit => quote::quote!(#(#attrs)* pub struct #ident #generics;),
+        Formula::Unit => quote::quote!(pub struct #ident #generics;),
         Formula::Tuple(tuple) => {
-            let fields = tuple_fields(tuple, true)?;
-            quote::quote!(#(#attrs)* pub struct #ident #generics #fields;)
+            let fields = tuple_fields(tuple, true);
+            quote::quote!(pub struct #ident #generics #fields;)
         }
         Formula::Record(record) => {
-            let fields = record_fields(record, true)?;
-            quote::quote!(#(#attrs)* pub struct #ident #generics #fields)
+            let fields = record_fields(record, true);
+            quote::quote!(pub struct #ident #generics #fields)
         }
         Formula::Variants(Variants(variants)) => {
-            let variants = variants
-                .iter()
-                .map(variant_to_tokens)
-                .collect::<syn::Result<Vec<_>>>()?;
-            quote::quote!(#(#attrs)* pub enum #ident #generics {#(#variants,)*})
+            let variants = variants.iter().map(variant_to_tokens);
+            quote::quote!(pub enum #ident #generics {#(#variants,)*})
         }
     };
-    let input: syn::DeriveInput = syn::parse2(declaration)?;
-    let args: crate::args::FormulaDeriveArgs = crate::args::derive_args(&input.attrs)
-        .map_err(|err| annotation_error(&definition.annotations, "formula annotation", err))?;
-    let implementation =
-        crate::formula::derive_impl(input.clone(), crate::args::FormulaArgs::from_derive(args))
-            .map_err(|err| {
-                annotation_error(&definition.annotations, &format!("formula `{ident}`"), err)
-            })?;
-    let mut output = input;
-    output.attrs.clear();
-    match &mut output.data {
-        syn::Data::Struct(data) => {
-            for field in &mut data.fields {
-                field.attrs.clear();
-            }
-        }
-        syn::Data::Enum(data) => {
-            for variant in &mut data.variants {
-                variant.attrs.clear();
-                for field in &mut variant.fields {
-                    field.attrs.clear();
-                }
-            }
-        }
-        syn::Data::Union(_) => unreachable!(),
-    }
+    let input: syn::DeriveInput = syn::parse2(declaration.clone())?;
+    let implementation = crate::formula::derive_impl(
+        input,
+        crate::args::FormulaArgs::from_derive(Default::default()),
+    )?;
     if matches!(definition.formula, Formula::Unit) && !generics.params.is_empty() {
         let params = generics.type_params().map(|param| &param.ident);
         tokens.extend(quote::quote!(pub struct #ident #generics (::alkahest::private::PhantomData<(#(#params,)*)>);));
     } else {
-        output.to_tokens(tokens);
+        tokens.extend(declaration);
     }
     tokens.extend(implementation);
     Ok(())
@@ -386,69 +282,4 @@ pub fn module_from_path(
         .map_err(|err| syn::Error::new(span, format!("Failed to parse module file: {}", err)))?;
 
     Ok(module)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn generate(source: &str) -> syn::Result<TokenStream> {
-        let module = alkahest_parse::parse_module(source.into()).unwrap();
-        let mut tokens = TokenStream::new();
-        module_to_tokens(&module, &mut tokens)?;
-        Ok(tokens)
-    }
-
-    #[test]
-    fn malformed_or_misplaced_annotations_report_dsl_byte_locations() {
-        for source in [
-            "@(version nope) formula Bad;",
-            "@(added in 1) formula Bad;",
-            "formula Bad = (@(version(1)) u8);",
-            "formula Bad = (@(default = 0) u8);",
-            "formula Bad = | @(removed in 2) Value;",
-            "formula Bad = (@(versions(1 in 4)) @(0 in 5) u8);",
-        ] {
-            let error = generate(source).unwrap_err().to_string();
-            assert!(error.contains(".alk"), "{source}: {error}");
-            assert!(
-                error.contains(&format!("at bytes {}..", source.find("@(").unwrap())),
-                "{source}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn nested_builtin_annotations_fail_explicitly() {
-        for source in [
-            "formula Bad = (? @(added in 1) u8);",
-            "formula Bad = ([@(removed in 2) u8]);",
-            "formula Bad = ((u8, @(added in 1) u16));",
-        ] {
-            let error = generate(source).unwrap_err().to_string();
-            assert!(
-                error.contains(
-                    "annotations inside built-in lists, options, or inline tuples are unsupported"
-                ),
-                "{source}: {error}"
-            );
-            assert!(
-                error.contains(&format!("at bytes {}..", source.find("@(").unwrap())),
-                "{source}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn versioned_definitions_emit_one_public_rust_type() {
-        let tokens =
-            generate("@(version(4)) formula History = (u8, @(added in 1, removed in 3) string);")
-                .unwrap();
-        let tokens = tokens.into_iter().collect::<Vec<_>>();
-        let definitions = tokens.windows(2).filter(|pair| {
-            matches!(&pair[0], proc_macro2::TokenTree::Ident(ident) if ident == "struct")
-                && matches!(&pair[1], proc_macro2::TokenTree::Ident(ident) if ident == "History")
-        }).count();
-        assert_eq!(definitions, 1);
-    }
 }

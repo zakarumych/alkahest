@@ -26,12 +26,11 @@ fn get_args(attrs: &[syn::Attribute]) -> syn::Result<DeserializeDeriveArgs> {
 
 fn with_element(
     formula: &syn::Path,
-    version: u32,
     variant: Option<&syn::Ident>,
     idx: usize,
     field: &syn::Field,
 ) -> TokenStream {
-    let helper = crate::formula::field_helper_name(version, variant, idx, field.ident.as_ref());
+    let helper = crate::formula::field_helper_name(variant, idx, field.ident.as_ref());
     quote::quote! { <#formula>::#helper() }
 }
 
@@ -100,151 +99,53 @@ fn bound_field(idx: usize, field: &syn::Field) -> Cow<'_, syn::Ident> {
     }
 }
 
-fn revision_generics(
-    input: &syn::DeriveInput,
-    args: &DeserializeArgs,
-    version: u32,
-) -> syn::Result<syn::Generics> {
-    let mut generics = args.merge_generics(&input.generics);
-    if args.formula.is_ident("Self") {
-        let range = crate::args::formula_versions(&args.version, &args.versions)?;
-        if let Some(where_clause) = crate::formula::formula_generics(input, range)?.where_clause {
-            generics
-                .make_where_clause()
-                .predicates
-                .extend(where_clause.predicates);
-        }
-        let lifetime = args.deserializer_lifetime();
-        let fields: Vec<&syn::Fields> = match &input.data {
-            syn::Data::Struct(data) => vec![&data.fields],
-            syn::Data::Enum(data) => data
-                .variants
-                .iter()
-                .filter_map(
-                    |variant| match crate::args::variant_added_in(&variant.attrs) {
-                        Ok(added) if added <= version => Some(Ok(&variant.fields)),
-                        Ok(_) => None,
-                        Err(error) => Some(Err(error)),
-                    },
-                )
-                .collect::<syn::Result<_>>()?,
-            syn::Data::Union(_) => Vec::new(),
-        };
-        for fields in fields {
-            for field in fields {
-                let ty = &field.ty;
-                if let Some(child) = crate::args::field_timeline(&field.attrs)?.version_at(version)
-                {
-                    if crate::formula::needs_field_bound(ty, &input.generics, &input.ident) {
-                        generics.make_where_clause().predicates.push(syn::parse_quote!(#ty: ::alkahest::Deserialize<#lifetime, <#ty as ::alkahest::Element<#child>>::Formula, #child>));
-                    }
-                } else if crate::args::field_default(&field.attrs)?.is_none() {
-                    generics
-                        .make_where_clause()
-                        .predicates
-                        .push(syn::parse_quote!(#ty: ::core::default::Default));
-                }
-            }
-        }
-    }
-    Ok(generics)
-}
-
 fn field_reads(
     fields: &syn::Fields,
     formula: &syn::Path,
-    version: u32,
     variant: Option<&syn::Ident>,
-    full: bool,
-    own_formula: bool,
-) -> syn::Result<(TokenStream, TokenStream, TokenStream)> {
+) -> (TokenStream, TokenStream, TokenStream) {
     let mut reads = TokenStream::new();
     let mut in_place = TokenStream::new();
     let mut checks = TokenStream::new();
-    let mut prior_presence = Vec::new();
     for (idx, field) in fields.iter().enumerate() {
         let bound = bound_field(idx, field);
-        if full {
-            let helper =
-                crate::formula::full_field_helper_name(version, variant, idx, field.ident.as_ref());
-            let presence =
-                crate::formula::full_presence_name(version, variant, idx, field.ident.as_ref());
-            let order =
-                crate::formula::full_order_name(version, variant, idx, field.ident.as_ref());
-            let expected = quote::quote!(0usize #(+ (<#formula>::#prior_presence as usize))*);
-            checks.extend(quote::quote! {
-                const { assert!(!<#formula>::#presence || <#formula>::#order == #expected, "data fields must follow formula wire order"); }
-            });
-            prior_presence.push(presence);
-            let fallback = crate::args::field_default(&field.attrs)?;
-            let decode = match fallback {
-                Some(expression) => {
-                    quote::quote!(<#formula>::#helper().deserialize_or_else(&mut __deserializer, || { #expression }))
-                }
-                None => {
-                    quote::quote!(<#formula>::#helper().deserialize_or_default(&mut __deserializer))
-                }
+        if let Some(name) = &field.ident {
+            let order = match variant {
+                Some(variant) => quote::format_ident!("__ALKAHEST_ORDER_OF_{}_{}", variant, name),
+                None => quote::format_ident!("__ALKAHEST_ORDER_OF_{}", name),
             };
-            reads.extend(quote::quote!(let #bound = ::alkahest::simple_try!(#decode);));
-            if own_formula
-                && crate::args::field_timeline(&field.attrs)?
-                    .version_at(version)
-                    .is_some()
-            {
-                in_place.extend(quote::quote!(::alkahest::simple_try!(<#formula>::#helper().deserialize_in_place(#bound, &mut __deserializer));));
-            } else {
-                in_place.extend(quote::quote!(*#bound = ::alkahest::simple_try!(#decode);));
-            }
-        } else {
-            if let Some(name) = &field.ident {
-                let order = crate::formula::order_name(version, variant, name);
-                checks.extend(quote::quote!(
-                    const {
-                        assert!(<#formula>::#order == #idx);
-                    }
-                ));
-            }
-            let element = with_element(formula, version, variant, idx, field);
-            reads.extend(quote::quote!(let #bound = ::alkahest::simple_try!(#element.deserialize(&mut __deserializer));));
-            in_place.extend(quote::quote!(::alkahest::simple_try!(#element.deserialize_in_place(#bound, &mut __deserializer));));
+            checks.extend(quote::quote! { const { assert!(<#formula>::#order == #idx); } });
         }
+        let element = with_element(formula, variant, idx, field);
+        reads.extend(quote::quote!(let #bound = ::alkahest::simple_try!(#element.deserialize(&mut __deserializer));));
+        in_place.extend(quote::quote!(::alkahest::simple_try!(#element.deserialize_in_place(#bound, &mut __deserializer));));
     }
-    if full {
-        let count = crate::formula::full_count_name(version, variant);
-        checks.extend(quote::quote! {
-            const { assert!(0usize #(+ (<#formula>::#prior_presence as usize))* == <#formula>::#count, "data type omits a field present in the selected formula version"); }
-        });
-    }
-    Ok((reads, in_place, checks))
+    (reads, in_place, checks)
 }
 
-fn emit_revision(
-    input: &syn::DeriveInput,
-    args: &DeserializeArgs,
-    version: u32,
-    full: bool,
-) -> syn::Result<TokenStream> {
+pub fn derive_impl(input: syn::DeriveInput, args: DeserializeArgs) -> syn::Result<TokenStream> {
+    crate::args::check_member_attributes(&input.data)?;
     let formula = &args.formula;
     let name = &input.ident;
-    let generics = revision_generics(input, args, version)?;
+    let mut generics = args.merge_generics(&input.generics);
+    if formula.is_ident("Self") {
+        crate::formula::add_formula_bounds(&input, &mut generics);
+        let lifetime = args.deserializer_lifetime();
+        for ty in crate::formula::generic_fields(&input) {
+            generics.make_where_clause().predicates.push(syn::parse_quote!(#ty: ::alkahest::Deserialize<#lifetime, <#ty as ::alkahest::Element>::Formula>));
+        }
+    }
     let lifetime_generics = args.with_de_lifetime(&generics);
     let lifetime = args.deserializer_lifetime();
     let (_, ty_generics, _) = input.generics.split_for_impl();
     let (impl_generics, _, where_clause) = lifetime_generics.split_for_impl();
     match &input.data {
         syn::Data::Struct(data) => {
-            let (reads, in_place, checks) = field_reads(
-                &data.fields,
-                formula,
-                version,
-                None,
-                full,
-                formula.is_ident("Self"),
-            )?;
+            let (reads, in_place, checks) = field_reads(&data.fields, formula, None);
             let build = build_self_fields(name, None, &data.fields);
             let bind = bind_self_fields(name, None, &data.fields);
             Ok(quote::quote! {
-                impl #impl_generics ::alkahest::Deserialize<#lifetime, #formula, #version> for #name #ty_generics #where_clause {
+                impl #impl_generics ::alkahest::Deserialize<#lifetime, #formula> for #name #ty_generics #where_clause {
                     #[inline]
                     fn deserialize<__Deserializer>(mut __deserializer: __Deserializer) -> ::alkahest::private::Result<Self, ::alkahest::DeserializeError>
                     where __Deserializer: ::alkahest::Deserializer<#lifetime> {
@@ -264,18 +165,13 @@ fn emit_revision(
             })
         }
         syn::Data::Enum(data) => {
-            let count = crate::formula::discriminant_count_name(version);
             let coverage_check = if formula.is_ident("Self") {
                 TokenStream::new()
             } else {
-                let count = crate::formula::variant_count_name(version);
-                let present = data
-                    .variants
-                    .iter()
-                    .map(|variant| crate::formula::variant_presence_name(version, &variant.ident));
+                let count = data.variants.len();
                 let assertion = quote::quote! {
-                    assert!(0usize #(+ (<#formula>::#present as usize))* == <#formula>::#count,
-                        "data type omits a variant present in the selected formula version");
+                    assert!(#count == <#formula>::__ALKAHEST_VARIANT_COUNT,
+                        "data type omits a variant present in the formula");
                 };
                 let needs_impl_scope =
                     crate::formula::contains_token(quote::quote!(#formula), &|token| match token {
@@ -302,24 +198,9 @@ fn emit_revision(
             let mut decode_variants = TokenStream::new();
             let mut in_place_variants = TokenStream::new();
             for variant in &data.variants {
-                if formula.is_ident("Self")
-                    && crate::args::variant_added_in(&variant.attrs)? > version
-                {
-                    continue;
-                }
-                let tag = if full {
-                    crate::formula::full_discriminant_name(version, &variant.ident)
-                } else {
-                    crate::formula::discriminant_name(version, &variant.ident)
-                };
-                let (reads, in_place, checks) = field_reads(
-                    &variant.fields,
-                    formula,
-                    version,
-                    Some(&variant.ident),
-                    full,
-                    formula.is_ident("Self"),
-                )?;
+                let tag = quote::format_ident!("__ALKAHEST_DISCRIMINANT_OF_{}", variant.ident);
+                let (reads, in_place, checks) =
+                    field_reads(&variant.fields, formula, Some(&variant.ident));
                 let build = build_self_fields(name, Some(&variant.ident), &variant.fields);
                 let bind = bind_self_fields(name, Some(&variant.ident), &variant.fields);
                 decode_variants.extend(quote::quote! {
@@ -338,7 +219,7 @@ fn emit_revision(
                 });
             }
             Ok(quote::quote! {
-                impl #impl_generics ::alkahest::private::DeserializeEnumVariant<#lifetime, #formula, #version> for #name #ty_generics #where_clause {
+                impl #impl_generics ::alkahest::private::DeserializeEnumVariant<#lifetime, #formula> for #name #ty_generics #where_clause {
                     #[inline]
                     fn deserialize_enum_variant<__Deserializer>(__discriminant: usize, mut __deserializer: __Deserializer) -> ::alkahest::private::Result<Self, ::alkahest::DeserializeError>
                     where __Deserializer: ::alkahest::Deserializer<#lifetime> {
@@ -347,21 +228,21 @@ fn emit_revision(
                         ::alkahest::private::Err(::alkahest::DeserializeError::WrongVariant(__discriminant))
                     }
                 }
-                impl #impl_generics ::alkahest::Deserialize<#lifetime, #formula, #version> for #name #ty_generics #where_clause {
+                impl #impl_generics ::alkahest::Deserialize<#lifetime, #formula> for #name #ty_generics #where_clause {
                     #[inline]
                     fn deserialize<__Deserializer>(mut __deserializer: __Deserializer) -> ::alkahest::private::Result<Self, ::alkahest::DeserializeError>
                     where __Deserializer: ::alkahest::Deserializer<#lifetime> {
-                        let __discriminant = ::alkahest::simple_try!(::alkahest::private::deserialize_discriminant(<#formula>::#count, &mut __deserializer));
-                        <Self as ::alkahest::private::DeserializeEnumVariant<#lifetime, #formula, #version>>::deserialize_enum_variant(__discriminant, __deserializer)
+                        let __discriminant = ::alkahest::simple_try!(::alkahest::private::deserialize_discriminant(<#formula>::__ALKAHEST_DISCRIMINANT_COUNT, &mut __deserializer));
+                        <Self as ::alkahest::private::DeserializeEnumVariant<#lifetime, #formula>>::deserialize_enum_variant(__discriminant, __deserializer)
                     }
                     #[inline]
                     fn deserialize_in_place<__Deserializer>(&mut self, mut __deserializer: __Deserializer) -> ::alkahest::private::Result<(), ::alkahest::DeserializeError>
                     where __Deserializer: ::alkahest::Deserializer<#lifetime> {
-                        let __discriminant = ::alkahest::simple_try!(::alkahest::private::deserialize_discriminant(<#formula>::#count, &mut __deserializer));
+                        let __discriminant = ::alkahest::simple_try!(::alkahest::private::deserialize_discriminant(<#formula>::__ALKAHEST_DISCRIMINANT_COUNT, &mut __deserializer));
                         match *self {
                             #in_place_variants
                             _ => {
-                                *self = ::alkahest::simple_try!(<Self as ::alkahest::private::DeserializeEnumVariant<#lifetime, #formula, #version>>::deserialize_enum_variant(__discriminant, __deserializer));
+                                *self = ::alkahest::simple_try!(<Self as ::alkahest::private::DeserializeEnumVariant<#lifetime, #formula>>::deserialize_enum_variant(__discriminant, __deserializer));
                                 ::alkahest::private::Ok(())
                             }
                         }
@@ -374,149 +255,4 @@ fn emit_revision(
             "Deserialize can only be derived for structs and enums",
         )),
     }
-}
-
-fn emit_backward_dispatch(
-    input: &syn::DeriveInput,
-    args: &DeserializeArgs,
-    versions: &[u32],
-    local: u32,
-) -> syn::Result<TokenStream> {
-    let formula = &args.formula;
-    let name = &input.ident;
-    let lifetime = args.deserializer_lifetime();
-    let mut generics = args.merge_generics(&input.generics);
-    generics
-        .make_where_clause()
-        .predicates
-        .push(syn::parse_quote!(#formula: ::alkahest::VersionedFormula<#local>));
-    for version in versions {
-        generics
-            .make_where_clause()
-            .predicates
-            .push(syn::parse_quote!(#formula: ::alkahest::Formula<#version>));
-        generics
-            .make_where_clause()
-            .predicates
-            .push(syn::parse_quote!(Self: ::alkahest::Deserialize<#lifetime, #formula, #version>));
-    }
-    let generics = args.with_de_lifetime(&generics);
-    let (impl_generics, _, where_clause) = generics.split_for_impl();
-    let (_, ty_generics, _) = input.generics.split_for_impl();
-    let widths = (1usize..=16).map(|width| {
-        let revisions = versions.iter().map(|version| quote::quote! {
-            #version => {
-                ::alkahest::versioned::validate_payload_length::<#formula, #width, #version>(input)?;
-                ::alkahest::manual_size::deserialize_at_version::<#formula, Self, #width, #version>(input).map_err(::alkahest::VersionError::Codec)
-            },
-        });
-        quote::quote!(#width => match wire_version { #(#revisions)* _ => ::alkahest::private::Err(::alkahest::VersionError::UnknownVersion(wire_version)) },)
-    });
-    Ok(quote::quote! {
-        impl #impl_generics ::alkahest::BackwardDeserialize<#lifetime, #formula, #local> for #name #ty_generics #where_clause {
-            fn deserialize_backward<const SIZE_BYTES: usize>(wire_version: u32, input: &#lifetime [u8]) -> ::alkahest::private::Result<Self, ::alkahest::VersionError<::alkahest::DeserializeError>> {
-                ::alkahest::versioned::validate_backward_payload::<#formula, SIZE_BYTES, #local>(wire_version, input)?;
-                match SIZE_BYTES {
-                    #(#widths)*
-                    _ => ::alkahest::private::Err(::alkahest::VersionError::UnsupportedSizeBytes(SIZE_BYTES)),
-                }
-            }
-        }
-    })
-}
-
-pub fn derive_impl(input: syn::DeriveInput, args: DeserializeArgs) -> syn::Result<TokenStream> {
-    let range = crate::args::formula_versions(&args.version, &args.versions)?;
-    let local = range.end;
-    let own = args.formula.is_ident("Self");
-    crate::formula::validate_annotations(&input.data)?;
-    if !own {
-        if !args.forward_compatible.is_empty() || !args.backward_compatible.is_empty() {
-            return Err(syn::Error::new_spanned(
-                &args.formula,
-                "compatibility declarations belong on the formula",
-            ));
-        }
-        crate::formula::reject_field_annotations(&input.data)?;
-    }
-    let mut versions: Vec<u32> = if own {
-        range
-            .iter()
-            .filter(|version| {
-                *version == local
-                    || args.backward_compatible.iter().any(|interval| {
-                        interval.start <= *version
-                            && *version <= interval.end
-                            && interval.start <= local
-                            && local <= interval.end
-                    })
-            })
-            .collect()
-    } else if matches!(args.versions, proc_easy::EasyMaybe::Just(_)) {
-        range.iter().collect()
-    } else {
-        vec![local]
-    };
-    versions.sort();
-    let has_defaults = match &input.data {
-        syn::Data::Struct(data) => data.fields.iter().any(|field| {
-            crate::args::field_default(&field.attrs)
-                .ok()
-                .flatten()
-                .is_some()
-        }),
-        syn::Data::Enum(data) => data
-            .variants
-            .iter()
-            .flat_map(|variant| &variant.fields)
-            .any(|field| {
-                crate::args::field_default(&field.attrs)
-                    .ok()
-                    .flatten()
-                    .is_some()
-            }),
-        syn::Data::Union(_) => false,
-    };
-    let full = own || matches!(args.versions, proc_easy::EasyMaybe::Just(_)) || has_defaults;
-    if own
-        && !args
-            .backward_compatible
-            .iter()
-            .any(|interval| interval.start <= local && local <= interval.end)
-    {
-        let groups: Vec<&syn::Fields> = match &input.data {
-            syn::Data::Struct(data) => vec![&data.fields],
-            syn::Data::Enum(data) => data
-                .variants
-                .iter()
-                .filter(|variant| {
-                    crate::args::variant_added_in(&variant.attrs)
-                        .expect("validated variant introduction")
-                        <= local
-                })
-                .map(|variant| &variant.fields)
-                .collect(),
-            syn::Data::Union(_) => Vec::new(),
-        };
-        for fields in groups {
-            for field in fields {
-                if crate::args::field_timeline(&field.attrs)?
-                    .version_at(local)
-                    .is_none()
-                    && crate::args::field_default(&field.attrs)?.is_none()
-                {
-                    return Err(syn::Error::new_spanned(
-                        field,
-                        "deserializing a declared field absent from the selected formula version requires a separate data type or explicit default",
-                    ));
-                }
-            }
-        }
-    }
-    let mut tokens = TokenStream::new();
-    for version in &versions {
-        tokens.extend(emit_revision(&input, &args, *version, full)?);
-    }
-    tokens.extend(emit_backward_dispatch(&input, &args, &versions, local)?);
-    Ok(tokens)
 }

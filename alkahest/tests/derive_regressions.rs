@@ -83,7 +83,7 @@ fn derived_enum_hints_pad_nonfinal_fields_only() {
 }
 
 #[test]
-fn enum_reader_covers_each_selected_formula_revision() {
+fn enum_reader_covers_each_formula_variant() {
     let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixture = std::env::temp_dir().join(format!("alkahest-enum-reader-{}", std::process::id()));
     std::fs::create_dir_all(fixture.join("src")).unwrap();
@@ -99,26 +99,13 @@ fn enum_reader_covers_each_selected_formula_revision() {
         ("Schema", "Reader", "", false),
         ("Schema", "Reader<const N: usize>", "Value", false),
         ("GenericSchema<alkahest::Never>", "Reader", "Value", false),
-        ("Schema, versions=0..=0", "Reader", "Future, Value", false),
-        (
-            "Schema, versions=0..=1",
-            "Reader",
-            "Empty(alkahest::Never), Value",
-            false,
-        ),
         ("Schema", "Reader", "Empty(alkahest::Never), Value", true),
-        (
-            "Schema, versions=0..=1",
-            "Reader",
-            "Future, Empty(alkahest::Never), Value",
-            true,
-        ),
     ] {
         std::fs::write(
             fixture.join("src/lib.rs"),
             format!(
-                "#[derive(alkahest::Formula)] #[alkahest(version=1)]\n\
-                 enum GenericSchema<T> {{ Value, Empty(T), #[alkahest(added in 1)] Future }}\n\
+                "#[derive(alkahest::Formula)]\n\
+                 enum GenericSchema<T> {{ Value, Empty(T) }}\n\
                  type Schema = GenericSchema<alkahest::Never>;\n\
                  #[derive(alkahest::Deserialize)] #[alkahest({formula})]\n\
                  enum {reader} {{ {variants} }}"
@@ -138,8 +125,7 @@ fn enum_reader_covers_each_selected_formula_revision() {
         );
         if !valid {
             assert!(
-                stderr
-                    .contains("data type omits a variant present in the selected formula version"),
+                stderr.contains("data type omits a variant present in the formula"),
                 "{stderr}"
             );
         }

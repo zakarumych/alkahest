@@ -1,4 +1,8 @@
-use alkahest_core::{Formula, Indirect, List, MakeIter, Serialize, advanced::write_usize, small};
+use alkahest_core::{
+    Formula, Indirect, List, MakeIter, Serialize,
+    advanced::{OptimisticBuffer, write_usize},
+    small,
+};
 
 #[test]
 fn trivial_wide_size_fields_clear_high_bytes() {
@@ -86,12 +90,12 @@ fn size_reporting_buffers_handle_unknown_sizes_after_exhaustion() {
 fn check_size_boundary<const WIDTH: usize>() {
     let max = (1usize << (WIDTH * 8)) - 1;
     let mut bytes = [0; WIDTH];
-    write_usize::<_, WIDTH>(max, 0, bytes.as_mut_slice());
+    write_usize::<_, WIDTH>(max, 0, OptimisticBuffer::new(bytes.as_mut_slice()));
     assert_eq!(bytes, [0xff; WIDTH]);
     assert!(
         std::panic::catch_unwind(|| {
             let mut bytes = [0; WIDTH];
-            write_usize::<_, WIDTH>(max + 1, 0, bytes.as_mut_slice());
+            write_usize::<_, WIDTH>(max + 1, 0, OptimisticBuffer::new(bytes.as_mut_slice()));
         })
         .is_err()
     );
@@ -109,11 +113,15 @@ fn size_fields_reject_first_unrepresentable_value() {
 #[test]
 fn full_width_size_fields_accept_usize_max() {
     let mut native = [0; size_of::<usize>()];
-    write_usize::<_, { size_of::<usize>() }>(usize::MAX, 0, native.as_mut_slice());
+    write_usize::<_, { size_of::<usize>() }>(
+        usize::MAX,
+        0,
+        OptimisticBuffer::new(native.as_mut_slice()),
+    );
     assert_eq!(native, usize::MAX.to_le_bytes());
 
     let mut wide = [0; 16];
-    write_usize::<_, 16>(usize::MAX, 0, wide.as_mut_slice());
+    write_usize::<_, 16>(usize::MAX, 0, OptimisticBuffer::new(wide.as_mut_slice()));
     assert_eq!(&wide[..native.len()], native);
     assert!(wide[native.len()..].iter().all(|byte| *byte == 0));
 }

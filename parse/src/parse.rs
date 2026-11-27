@@ -74,13 +74,6 @@ impl ParseStream {
         &self.input.as_str()[self.pos..self.end]
     }
 
-    pub(crate) fn source(&self, span: Span) -> Option<&str> {
-        if span.end > self.end {
-            return None;
-        }
-        self.input.as_str().get(span.start..span.end)
-    }
-
     fn skip_whitespace(&mut self) {
         let s = self.as_str();
         let len = s.len();

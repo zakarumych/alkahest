@@ -161,13 +161,3 @@ fn alkahest_impl(
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn generated_source_propagates_annotation_errors() {
-        let module = alkahest_parse::parse_module("@(removed in 2) formula Bad;".into()).unwrap();
-        let error = super::generate_source(&module).unwrap_err().to_string();
-        assert!(error.contains(".alk formula annotation at bytes 0.."));
-    }
-}

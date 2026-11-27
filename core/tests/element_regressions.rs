@@ -1,5 +1,5 @@
 use alkahest_core::{
-    Indirect, List, SizeBound,
+    Indirect, Lazy, List, MakeIter, SizeBound,
     manual_size::{deserialize, deserialize_in_place, serialize},
     stack_size,
 };
@@ -43,4 +43,78 @@ fn indirect_value_supports_root_formula_and_indirect_element() {
 #[test]
 fn unbounded_tuple_field_accepts_zero_sized_trailing_field() {
     assert_eq!(stack_size::<(List<u8>, ()), 1>(), SizeBound::Unbounded);
+}
+
+#[test]
+#[cfg(feature = "alloc")]
+fn containers_indirection_and_iterator_roundtrip() {
+    let mut bytes = [0; 128];
+    let array = [257u16, 514, 771];
+    let value = (array, Some(1028u16));
+    type Container = ([u16; 3], Option<u16>);
+    let len = alkahest_core::serialize::<Container, _>(&value, &mut bytes).unwrap();
+    let decoded =
+        alkahest_core::deserialize::<Container, ([u16; 3], Option<u16>)>(&bytes[..len]).unwrap();
+    assert_eq!(decoded, value);
+
+    type Pointer = (Indirect<u16>, u8);
+    let value = (1285u16, 9u8);
+    let len = alkahest_core::serialize::<Pointer, _>(&value, &mut bytes).unwrap();
+    let decoded = alkahest_core::deserialize::<Pointer, (u16, u8)>(&bytes[..len]).unwrap();
+    assert_eq!(decoded, value);
+
+    let values = MakeIter(|| array.into_iter());
+    let len = alkahest_core::serialize::<List<u16>, _>(&values, &mut bytes).unwrap();
+    let decoded = alkahest_core::deserialize::<List<u16>, Vec<u16>>(&bytes[..len]).unwrap();
+    assert_eq!(decoded, array);
+    let mut place = vec![0u16; 5];
+    alkahest_core::deserialize_in_place::<List<u16>, _>(&mut place, &bytes[..len]).unwrap();
+    assert_eq!(place, array);
+}
+
+#[test]
+fn lazy_reads_and_fixed_size_packets_roundtrip() {
+    let mut bytes = [0; 32];
+    let value = 513u16;
+    let len = alkahest_core::serialize::<u16, _>(&value, &mut bytes).unwrap();
+    let lazy = alkahest_core::deserialize::<u16, Lazy<'_, u16>>(&bytes[..len]).unwrap();
+    assert_eq!(lazy.read::<u16>().unwrap(), value);
+    let mut place = 0u16;
+    lazy.read_in_place(&mut place).unwrap();
+    assert_eq!(place, value);
+
+    let len = alkahest_core::serialize::<List<u16>, _>(&[value], &mut bytes).unwrap();
+    let lazy = alkahest_core::deserialize::<List<u16>, Lazy<'_, List<u16>>>(&bytes[..len]).unwrap();
+    {
+        let mut iter = lazy.iter::<u16>().unwrap();
+        assert_eq!(iter.next().unwrap().unwrap(), value);
+        assert!(iter.next().is_none());
+    }
+
+    let len = alkahest_core::pack::<u16, _>(&value, &mut bytes).unwrap();
+    assert_eq!(len, 2);
+    assert_eq!(alkahest_core::pack_size::<u16, _>(&value), len);
+    assert_eq!(alkahest_core::read_pack_size::<u16>(&bytes).unwrap(), len);
+    let (decoded, consumed) = alkahest_core::unpack::<u16, u16>(&bytes).unwrap();
+    assert_eq!((decoded, consumed), (value, len));
+    alkahest_core::unpack_in_place::<u16, _>(&mut place, &bytes).unwrap();
+    assert_eq!(place, value);
+}
+
+#[test]
+#[cfg(feature = "alloc")]
+fn variable_packet_and_nested_indirect_children_roundtrip() {
+    let mut bytes = [0; 128];
+    let values = [257u16, 514, 771];
+    let len = alkahest_core::pack::<List<u16>, _>(&values, &mut bytes).unwrap();
+    assert_eq!(alkahest_core::pack_size::<List<u16>, _>(&values), len);
+    let (decoded, consumed) = alkahest_core::unpack::<List<u16>, Vec<u16>>(&bytes).unwrap();
+    assert_eq!(decoded, values);
+    assert_eq!(consumed, len);
+
+    type Nested = (Indirect<List<Indirect<u16>>>, u8);
+    let value = (values, 5u8);
+    let len = alkahest_core::serialize::<Nested, _>(&value, &mut bytes).unwrap();
+    let decoded = alkahest_core::deserialize::<Nested, (Vec<u16>, u8)>(&bytes[..len]).unwrap();
+    assert_eq!(decoded, (values.to_vec(), 5));
 }

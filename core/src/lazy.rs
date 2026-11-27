@@ -6,21 +6,21 @@ use crate::{
         ComplexDeserializer, Deserialize, DeserializeError, Deserializer, TrivialDeserializer,
         read_usize,
     },
-    element::{Element, stack_size_versioned},
+    element::{Element, stack_size},
     formula::{Formula, SizeBound},
     list::List,
     serialize::trivial_padded_size,
 };
 
-/// A deferred read retaining both formula `F` and its selected version.
-pub struct Lazy<'de, F: ?Sized, const VERSION: u32 = 0> {
+/// A deferred read of a value with formula `F`.
+pub struct Lazy<'de, F: ?Sized> {
     input: &'de [u8],
     size_bytes: usize,
     is_trivial: bool,
     marker: core::marker::PhantomData<F>,
 }
 
-impl<F: ?Sized, const VERSION: u32> Clone for Lazy<'_, F, VERSION> {
+impl<F: ?Sized> Clone for Lazy<'_, F> {
     #[inline]
     fn clone(&self) -> Self {
         Lazy {
@@ -32,15 +32,15 @@ impl<F: ?Sized, const VERSION: u32> Clone for Lazy<'_, F, VERSION> {
     }
 }
 
-impl<'de, F, const VERSION: u32> Lazy<'de, F, VERSION>
+impl<'de, F> Lazy<'de, F>
 where
     F: ?Sized,
 {
     #[inline]
     pub fn read<T>(&self) -> Result<T, DeserializeError>
     where
-        F: Formula<VERSION>,
-        T: Deserialize<'de, F, VERSION>,
+        F: Formula,
+        T: Deserialize<'de, F>,
     {
         with_size_bytes!(SIZE_BYTES = self.size_bytes => {
             if self.is_trivial {
@@ -56,8 +56,8 @@ where
     #[inline]
     pub fn read_in_place<T>(&self, place: &mut T) -> Result<(), DeserializeError>
     where
-        F: Formula<VERSION>,
-        T: Deserialize<'de, F, VERSION> + ?Sized,
+        F: Formula,
+        T: Deserialize<'de, F> + ?Sized,
     {
         with_size_bytes!(SIZE_BYTES = self.size_bytes => {
             if self.is_trivial {
@@ -87,7 +87,7 @@ where
     }
 }
 
-impl<'de, E> Lazy<'de, List<E>, 0>
+impl<'de, E> Lazy<'de, List<E>>
 where
     E: ?Sized,
 {
@@ -96,16 +96,17 @@ where
         &self,
     ) -> Result<impl Iterator<Item = Result<T, DeserializeError>>, DeserializeError>
     where
-        E: Element<0>,
-        T: Deserialize<'de, E::Formula, 0>,
+        E: Element,
+        T: Deserialize<'de, E::Formula>,
     {
         let mut me = self.clone();
         let len = simple_try!(me.read_usize());
 
         let input = with_size_bytes!(SIZE_BYTES = self.size_bytes => {{
-            match const { trivial_padded_size::<E, SIZE_BYTES, 0>() } {
+            match const { trivial_padded_size::<E, SIZE_BYTES>() } {
                 Some(trivial_size) => {
-                    let at = me.input.len() - trivial_size * len;
+                    let size = trivial_size.checked_mul(len).ok_or(DeserializeError::WrongLength)?;
+                    let at = me.input.len().checked_sub(size).ok_or(DeserializeError::WrongLength)?;
                     &me.input[at..]
                 }
                 None => me.input,
@@ -114,7 +115,7 @@ where
             return cold_err(DeserializeError::Incompatible);
         });
 
-        Ok(LazyDeIter::<'_, E, T, 0> {
+        Ok(LazyDeIter::<'_, E, T> {
             input,
             len,
             size_bytes: me.size_bytes,
@@ -123,9 +124,9 @@ where
     }
 }
 
-impl<'de, F, const VERSION: u32> Deserialize<'de, F, VERSION> for Lazy<'de, F, VERSION>
+impl<'de, F> Deserialize<'de, F> for Lazy<'de, F>
 where
-    F: Formula<VERSION> + ?Sized,
+    F: Formula + ?Sized,
 {
     #[inline]
     fn deserialize<D>(mut deserializer: D) -> Result<Self, DeserializeError>
@@ -136,7 +137,7 @@ where
         let size_bytes = deserializer.size_bytes();
 
         let stack = with_size_bytes!(SIZE_BYTES = size_bytes => {
-            match const { stack_size_versioned::<F, SIZE_BYTES, VERSION>() } {
+            match const { stack_size::<F, SIZE_BYTES>() } {
                 SizeBound::Exact(size) => size,
                 SizeBound::Bounded(size) => size.min(input.len()),
                 SizeBound::Unbounded => input.len(),
@@ -160,24 +161,22 @@ where
     where
         D: Deserializer<'de>,
     {
-        *self = simple_try!(<Self as Deserialize<'de, F, VERSION>>::deserialize(
-            deserializer
-        ));
+        *self = simple_try!(<Self as Deserialize<'de, F>>::deserialize(deserializer));
         Ok(())
     }
 }
 
-struct LazyDeIter<'de, E: ?Sized, T, const VERSION: u32 = 0> {
+struct LazyDeIter<'de, E: ?Sized, T> {
     input: &'de [u8],
     len: usize,
     size_bytes: usize,
     marker: PhantomData<fn(E) -> T>,
 }
 
-impl<'de, E, T, const VERSION: u32> Iterator for LazyDeIter<'de, E, T, VERSION>
+impl<'de, E, T> Iterator for LazyDeIter<'de, E, T>
 where
-    E: Element<VERSION> + ?Sized,
-    T: Deserialize<'de, E::Formula, VERSION>,
+    E: Element + ?Sized,
+    T: Deserialize<'de, E::Formula>,
 {
     type Item = Result<T, DeserializeError>;
 
@@ -187,7 +186,7 @@ where
                 return None;
             }
 
-            let (result, input) = match const { trivial_padded_size::<E, SIZE_BYTES, VERSION>() } {
+            let (result, input) = match const { trivial_padded_size::<E, SIZE_BYTES>() } {
                 Some(trivial_size) => {
                     let at = self.input.len() - trivial_size;
                     let mut de = TrivialDeserializer::<SIZE_BYTES>::new(&self.input[at..]);

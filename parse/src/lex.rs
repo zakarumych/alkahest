@@ -409,14 +409,6 @@ impl Group {
         self.stream.fork()
     }
 
-    /// Exact source inside the group's delimiters.
-    pub fn source(&self) -> &str {
-        self.stream
-            .inner
-            .source(Span::new(self.span.start + 1, self.span.end - 1))
-            .expect("group source is bounded by its stream")
-    }
-
     #[inline]
     pub fn span(&self) -> Span {
         self.span

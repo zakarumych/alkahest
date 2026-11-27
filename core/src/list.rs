@@ -1,7 +1,7 @@
 use core::marker::PhantomData;
 
 use crate::{
-    element::{Element, heap_size_versioned, stack_size_versioned},
+    element::{Element, heap_size, stack_size},
     formula::{Formula, SizeBound, SizeType},
 };
 
@@ -18,17 +18,16 @@ pub type Array<T, const N: usize> = List<T, N, N>;
 
 /// Stack size type for list formula.
 pub struct ListStackSize<
-    E: Element<VERSION> + ?Sized,
+    E: Element + ?Sized,
     const MIN: usize,
     const MAX: usize,
     const SIZE_BYTES: usize,
-    const VERSION: u32 = 0,
 >(E);
 
-impl<E, const MIN: usize, const MAX: usize, const SIZE_BYTES: usize, const VERSION: u32> SizeType
-    for ListStackSize<E, MIN, MAX, SIZE_BYTES, VERSION>
+impl<E, const MIN: usize, const MAX: usize, const SIZE_BYTES: usize> SizeType
+    for ListStackSize<E, MIN, MAX, SIZE_BYTES>
 where
-    E: Element<VERSION> + ?Sized,
+    E: Element + ?Sized,
 {
     const VALUE: SizeBound = if E::INHABITED {
         assert!(
@@ -38,12 +37,10 @@ where
 
         if MIN == MAX {
             // No need to store length if min == max
-            stack_size_versioned::<E, SIZE_BYTES, VERSION>()
-                .padded()
-                .mul(MAX)
+            stack_size::<E, SIZE_BYTES>().padded().mul(MAX)
         } else {
             // Need to store length and size can't be exact
-            stack_size_versioned::<E, SIZE_BYTES, VERSION>()
+            stack_size::<E, SIZE_BYTES>()
                 .padded()
                 .mul(MAX)
                 .add(SizeBound::Exact(SIZE_BYTES))
@@ -60,17 +57,16 @@ where
 }
 
 pub struct ListHeapSize<
-    E: Element<VERSION> + ?Sized,
+    E: Element + ?Sized,
     const MIN: usize,
     const MAX: usize,
     const SIZE_BYTES: usize,
-    const VERSION: u32 = 0,
 >(E);
 
-impl<E, const MIN: usize, const MAX: usize, const SIZE_BYTES: usize, const VERSION: u32> SizeType
-    for ListHeapSize<E, MIN, MAX, SIZE_BYTES, VERSION>
+impl<E, const MIN: usize, const MAX: usize, const SIZE_BYTES: usize> SizeType
+    for ListHeapSize<E, MIN, MAX, SIZE_BYTES>
 where
-    E: Element<VERSION> + ?Sized,
+    E: Element + ?Sized,
 {
     const VALUE: SizeBound = if E::INHABITED {
         assert!(
@@ -79,12 +75,10 @@ where
         );
 
         if MIN == MAX {
-            heap_size_versioned::<E, SIZE_BYTES, VERSION>().mul(MAX)
+            heap_size::<E, SIZE_BYTES>().mul(MAX)
         } else {
             // Size can't be exact
-            heap_size_versioned::<E, SIZE_BYTES, VERSION>()
-                .mul(MAX)
-                .not_exact()
+            heap_size::<E, SIZE_BYTES>().mul(MAX).not_exact()
         }
     } else {
         // if E is uninhabited, list can only be empty
@@ -96,11 +90,11 @@ where
     };
 }
 
-impl<E, const MIN: usize, const MAX: usize> Formula<0> for List<E, MIN, MAX>
+impl<E, const MIN: usize, const MAX: usize> Formula for List<E, MIN, MAX>
 where
-    E: Element<0> + ?Sized,
+    E: Element + ?Sized,
 {
-    type StackSize<const SIZE_BYTES: usize> = ListStackSize<E, MIN, MAX, SIZE_BYTES, 0>;
-    type HeapSize<const SIZE_BYTES: usize> = ListHeapSize<E, MIN, MAX, SIZE_BYTES, 0>;
+    type StackSize<const SIZE_BYTES: usize> = ListStackSize<E, MIN, MAX, SIZE_BYTES>;
+    type HeapSize<const SIZE_BYTES: usize> = ListHeapSize<E, MIN, MAX, SIZE_BYTES>;
     const INHABITED: bool = E::INHABITED || MIN == 0;
 }

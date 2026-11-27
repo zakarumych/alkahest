@@ -286,6 +286,11 @@ impl<'a> OptimisticBuffer<'a> {
     pub fn len(&self) -> usize {
         self.buf.len()
     }
+
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
 }
 
 #[cold]

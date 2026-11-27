@@ -8,13 +8,13 @@ use crate::{
 /// Formula representing a string slice.
 pub struct Str;
 
-impl Formula<0> for Str {
+impl Formula for Str {
     type StackSize<const SIZE_BYTES: usize> = UnboundedSize;
     type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
     const INHABITED: bool = true;
 }
 
-impl Serialize<Str, 0> for str {
+impl Serialize<Str> for str {
     #[inline(always)]
     fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
     where
@@ -32,7 +32,7 @@ impl Serialize<Str, 0> for str {
     }
 }
 
-impl<'de, 'fe: 'de> Deserialize<'fe, Str, 0> for &'de str {
+impl<'de, 'fe: 'de> Deserialize<'fe, Str> for &'de str {
     #[inline]
     fn deserialize<D>(mut deserializer: D) -> Result<Self, DeserializeError>
     where

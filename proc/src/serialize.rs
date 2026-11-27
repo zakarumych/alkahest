@@ -27,12 +27,11 @@ fn get_args(attrs: &[syn::Attribute]) -> syn::Result<SerializeDeriveArgs> {
 
 fn with_element(
     formula: &syn::Path,
-    version: u32,
     variant: Option<&syn::Ident>,
     idx: usize,
     field: &syn::Field,
 ) -> TokenStream {
-    let helper = crate::formula::field_helper_name(version, variant, idx, field.ident.as_ref());
+    let helper = crate::formula::field_helper_name(variant, idx, field.ident.as_ref());
     quote::quote! { <#formula>::#helper() }
 }
 
@@ -40,70 +39,29 @@ fn bind_self_fields(
     ty: &syn::Ident,
     variant: Option<&syn::Ident>,
     fields: &syn::Fields,
-    version: u32,
-    own_formula: bool,
 ) -> TokenStream {
     let variant = variant.into_iter();
     match fields {
         syn::Fields::Named(fields) => {
-            let iter = fields
-                .named
-                .iter()
-                .filter(|field| {
-                    !own_formula
-                        || crate::args::field_timeline(&field.attrs)
-                            .expect("validated field timeline")
-                            .version_at(version)
-                            .is_some()
-                })
-                .map(|f| f.ident.as_ref().unwrap());
+            let iter = fields.named.iter().map(|f| f.ident.as_ref().unwrap());
             quote::quote! {
-                #ty #(:: #variant)* { #(ref #iter,)* .. }
+                #ty #(:: #variant)* { #(ref #iter),* }
             }
         }
         syn::Fields::Unnamed(fields) => {
-            let iter = fields.unnamed.iter().enumerate().map(|(idx, field)| {
-                if own_formula
-                    && crate::args::field_timeline(&field.attrs)
-                        .expect("validated field timeline")
-                        .version_at(version)
-                        .is_none()
-                {
-                    quote::quote!(_)
-                } else {
-                    let name = quote::format_ident!("__alkahest_field_{}", idx);
-                    quote::quote!(ref #name)
-                }
-            });
+            let iter = fields
+                .unnamed
+                .iter()
+                .enumerate()
+                .map(|(idx, _)| quote::format_ident!("__alkahest_field_{}", idx));
             quote::quote! {
-                #ty #(:: #variant)* ( #(#iter),* )
+                #ty #(:: #variant)* ( #(ref #iter),* )
             }
         }
         syn::Fields::Unit => quote::quote! {
             #ty #(:: #variant)*
         },
     }
-}
-
-fn active_fields(
-    fields: &syn::Fields,
-    version: u32,
-    own_formula: bool,
-) -> syn::Result<Vec<(usize, &syn::Field)>> {
-    fields
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, field)| {
-            if !own_formula {
-                return Some(Ok((idx, field)));
-            }
-            match crate::args::field_timeline(&field.attrs) {
-                Ok(timeline) if timeline.version_at(version).is_some() => Some(Ok((idx, field))),
-                Ok(_) => None,
-                Err(err) => Some(Err(err)),
-            }
-        })
-        .collect()
 }
 
 fn bound_field(idx: usize, field: &syn::Field) -> Cow<'_, syn::Ident> {
@@ -117,46 +75,17 @@ pub fn derive_impl(
     input: syn::DeriveInput,
     args: SerializeArgs,
 ) -> syn::Result<proc_macro2::TokenStream> {
-    let version = crate::args::local_version(&args.version, &args.versions)?;
-    crate::formula::validate_annotations(&input.data)?;
-    if !args.formula.is_ident("Self") {
-        if !args.forward_compatible.is_empty() || !args.backward_compatible.is_empty() {
-            return Err(syn::Error::new_spanned(
-                &args.formula,
-                "compatibility declarations belong on the formula",
-            ));
-        }
-        crate::formula::reject_field_annotations(&input.data)?;
-    }
+    crate::args::check_member_attributes(&input.data)?;
     let formula = &args.formula;
     let name = &input.ident;
-    let discriminant_count = crate::formula::discriminant_count_name(version);
-    if formula.is_ident("Self") {
-        if let syn::Data::Enum(data) = &input.data {
-            for variant in &data.variants {
-                if crate::args::variant_added_in(&variant.attrs)? > version {
-                    return Err(syn::Error::new_spanned(
-                        variant,
-                        "a variant absent from the selected formula version requires a separate data type",
-                    ));
-                }
-            }
-        }
-    }
     let variant = match &args.variant {
         EasyMaybe::Nothing => None,
         EasyMaybe::Just(variant) => Some(&variant.ident),
     };
 
     let mut serialize_generics = args.merge_generics(&input.generics);
-    if args.formula.is_ident("Self") {
-        let range = crate::args::formula_versions(&args.version, &args.versions)?;
-        if let Some(where_clause) = crate::formula::formula_generics(&input, range)?.where_clause {
-            serialize_generics
-                .make_where_clause()
-                .predicates
-                .extend(where_clause.predicates);
-        }
+    if formula.is_ident("Self") {
+        crate::formula::add_formula_bounds(&input, &mut serialize_generics);
     }
 
     let (_impl_generics, ty_generics, _where_clause) = input.generics.split_for_impl();
@@ -165,29 +94,27 @@ pub fn derive_impl(
     match input.data {
         syn::Data::Struct(data) => {
             let variant_idx_serialize = variant.map(|variant| {
-                let idx = crate::formula::discriminant_name(version, variant);
+                let idx = quote::format_ident!("__ALKAHEST_DISCRIMINANT_OF_{}", variant);
                 quote::quote! {
-                    ::alkahest::simple_try!(::alkahest::private::serialize_discriminant(<#formula>::#idx, <#formula>::#discriminant_count, &mut __serializer));
+                    ::alkahest::simple_try!(::alkahest::private::serialize_discriminant(<#formula>::#idx, <#formula>::__ALKAHEST_DISCRIMINANT_COUNT, &mut __serializer));
                 }
             });
 
             let add_discriminant_size = if variant.is_some() {
                 quote::quote! {
-                    __total_size.add_stack(::alkahest::private::discriminant_size(<#formula>::#discriminant_count));
+                    __total_size.add_stack(::alkahest::private::discriminant_size(<#formula>::__ALKAHEST_DISCRIMINANT_COUNT));
                 }
             } else {
                 quote::quote! {}
             };
 
-            let bind_self_fields =
-                bind_self_fields(name, None, &data.fields, version, formula.is_ident("Self"));
-            let active = active_fields(&data.fields, version, formula.is_ident("Self"))?;
-            let fields = active.iter().enumerate().map(|(idx, &(source_idx, field))| {
+            let bind_self_fields = bind_self_fields(name, None, &data.fields);
+            let fields = data.fields.iter().enumerate().map(|(idx, field)| {
                 let check_idx = field.ident.as_ref().map(|name| {
                     let ident = match variant {
-                        None => crate::formula::order_name(version, None, name),
+                        None => quote::format_ident!("__ALKAHEST_ORDER_OF_{}", name),
                         Some(variant) => {
-                            crate::formula::order_name(version, Some(variant), name)
+                            quote::format_ident!("__ALKAHEST_ORDER_OF_{}_{}", variant, name)
                         }
                     };
 
@@ -196,14 +123,14 @@ pub fn derive_impl(
                     }
                 });
 
-                let with_element = with_element(formula, version, variant, idx, field);
-                let bound_field = bound_field(source_idx, field);
+                let with_element = with_element(formula, variant, idx, field);
+                let bound_field = bound_field(idx, field);
 
                 let serialize = quote::quote! {
                     ::alkahest::simple_try!(#with_element .serialize(#bound_field, &mut __serializer));
                 };
 
-                let size_hint = if idx + 1 == active.len() {
+                let size_hint = if idx + 1 == data.fields.len() {
                     quote::quote!(size_hint)
                 } else {
                     quote::quote!(size_hint_padded)
@@ -222,7 +149,7 @@ pub fn derive_impl(
             ) = fields.collect();
 
             Ok(quote::quote! {
-                impl #impl_generics ::alkahest::Serialize<#formula, #version> for #name #ty_generics #where_clause {
+                impl #impl_generics ::alkahest::Serialize<#formula> for #name #ty_generics #where_clause {
                     #[inline]
                     fn serialize<__Serializer>(&self, mut __serializer: __Serializer) -> ::alkahest::private::Result<(), __Serializer::Error>
                     where
@@ -256,37 +183,36 @@ pub fn derive_impl(
             }
 
             let add_discriminant_size = quote::quote! {
-                __total_size.add_stack(const { ::alkahest::private::discriminant_size(<#formula>::#discriminant_count) });
+                __total_size.add_stack(const { ::alkahest::private::discriminant_size(<#formula>::__ALKAHEST_DISCRIMINANT_COUNT) });
             };
 
             let variants = data.variants.iter().map(|data_variant| {
                 let variant = &data_variant.ident;
 
                 let variant_idx_serialize = {
-                    let idx = crate::formula::discriminant_name(version, variant);
+                    let idx = quote::format_ident!("__ALKAHEST_DISCRIMINANT_OF_{}", variant);
                     quote::quote! {
-                        ::alkahest::simple_try!(::alkahest::private::serialize_discriminant(<#formula>::#idx, <#formula>::#discriminant_count, &mut __serializer));
+                        ::alkahest::simple_try!(::alkahest::private::serialize_discriminant(<#formula>::#idx, <#formula>::__ALKAHEST_DISCRIMINANT_COUNT, &mut __serializer));
                     }
                 };
 
-                let active = active_fields(&data_variant.fields, version, formula.is_ident("Self")).expect("validated field timelines");
-                let fields = active.iter().enumerate().map(|(idx, &(source_idx, field))| {
+                let fields = data_variant.fields.iter().enumerate().map(|(idx, field)| {
                     let check_idx = field.ident.as_ref().map(|name| {
-                        let ident = crate::formula::order_name(version, Some(variant), name);
+                        let ident = quote::format_ident!("__ALKAHEST_ORDER_OF_{}_{}", variant, name);
 
                         quote::quote! {
                             const { assert!(<#formula>::#ident == #idx); }
                         }
                     });
 
-                    let with_element = with_element(formula, version, Some(variant), idx, field);
-                    let bound_field = bound_field(source_idx, field);
+                    let with_element = with_element(formula, Some(variant), idx, field);
+                    let bound_field = bound_field(idx, field);
 
                     let serialize = quote::quote! {
                         ::alkahest::simple_try!(#with_element.serialize(#bound_field, &mut __serializer));
                     };
 
-                    let size_hint = if idx + 1 == active.len() {
+                    let size_hint = if idx + 1 == data_variant.fields.len() {
                         quote::quote!(size_hint)
                     } else {
                         quote::quote!(size_hint_padded)
@@ -300,7 +226,7 @@ pub fn derive_impl(
 
                 let (fields_serialize, fields_add_size_hint, fields_check_idx): (Vec<_>, Vec<_>, Vec<_>) = fields.collect();
 
-                let bind_self_fields = bind_self_fields(name, Some(variant), &data_variant.fields, version, formula.is_ident("Self"));
+                let bind_self_fields = bind_self_fields(name, Some(variant), &data_variant.fields);
 
                 let variant_serialize = quote::quote! {
                     #bind_self_fields => {
@@ -323,7 +249,7 @@ pub fn derive_impl(
             let (variants_serialize, variants_size_hint): (Vec<_>, Vec<_>) = variants.unzip();
 
             Ok(quote::quote! {
-                impl #impl_generics ::alkahest::Serialize<#formula, #version> for #name #ty_generics #where_clause {
+                impl #impl_generics ::alkahest::Serialize<#formula> for #name #ty_generics #where_clause {
                     #[inline]
                     fn serialize<__Serializer>(&self, mut __serializer: __Serializer) -> ::alkahest::private::Result<(), __Serializer::Error>
                     where

@@ -99,9 +99,6 @@ macro_rules! Token {
     (?) => {
         Question
     };
-    (@) => {
-        At
-    };
 }
 
 macro_rules! single_punct_token {
@@ -186,7 +183,6 @@ single_punct_token!(& as Ampersand);
 single_punct_token!(| as Pipe);
 single_punct_token!(! as Bang);
 single_punct_token!(? as Question);
-single_punct_token!(@ as At);
 
 macro_rules! keyword_token {
     (@ $name:ident) => {
@@ -521,41 +517,9 @@ impl Parser for Path {
     }
 }
 
-/// Prefix metadata whose arguments are validated by the formula generator.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Annotation {
-    /// Exact source between the annotation's parentheses.
-    pub arguments: Rc<str>,
-    /// Byte range covering the complete `@(...)` annotation.
-    pub span: Span,
-}
-
-fn parse_annotations(stream: &mut TokenStream) -> Result<Vec<Annotation>, ParseError> {
-    let mut annotations = Vec::new();
-    while stream.peek::<Token![@]>() {
-        let at = stream.next()?.span();
-        match stream.next()? {
-            Token::Group(group) if group.delimiter() == Delimiter::Parenthesis => {
-                annotations.push(Annotation {
-                    arguments: Rc::from(group.source()),
-                    span: at.join(group.span()),
-                });
-            }
-            token => {
-                return Err(ParseError {
-                    span: token.span(),
-                    kind: ParseErrorKind::Custom("expected parenthesized annotation".into()),
-                });
-            }
-        }
-    }
-    Ok(annotations)
-}
-
 /// Formula of an element.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Element {
-    pub annotations: Rc<[Annotation]>,
     pub indirect: bool,
     pub kind: ElementKind,
 }
@@ -565,7 +529,6 @@ impl Parser for Element {
     where
         Self: Sized,
     {
-        let annotations = Rc::from(parse_annotations(stream)?);
         let mut indirect = false;
 
         if stream.peek::<Token![&]>() {
@@ -575,11 +538,7 @@ impl Parser for Element {
 
         let kind = stream.parse::<ElementKind>()?;
 
-        Ok(Element {
-            annotations,
-            indirect,
-            kind,
-        })
+        Ok(Element { indirect, kind })
     }
 }
 
@@ -750,12 +709,9 @@ pub struct Record {
 impl Parser for Record {
     fn parse(stream: &mut TokenStream) -> Result<Self, ParseError> {
         let fields = parse_terminated!(by Comma in stream => {
-            let mut annotations = parse_annotations(stream)?;
             let field_name = stream.parse::<Ident>()?;
             let _colon = stream.parse::<Token![:]>()?;
-            let mut field_element = stream.parse::<Element>()?;
-            annotations.extend(field_element.annotations.iter().cloned());
-            field_element.annotations = Rc::from(annotations);
+            let field_element = stream.parse::<Element>()?;
 
             Ok(NamedElement {
                 name: field_name,
@@ -782,7 +738,6 @@ pub enum Variant {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NamedVariant {
-    pub annotations: Rc<[Annotation]>,
     pub name: Ident,
     pub variant: Variant,
 }
@@ -794,18 +749,14 @@ impl Parser for Variants {
     fn parse(stream: &mut TokenStream) -> Result<Self, ParseError> {
         let mut variants = Vec::new();
 
-        while stream.peek::<Token![|]>() || stream.peek::<Token![@]>() {
-            let mut annotations = parse_annotations(stream)?;
+        while stream.peek::<Token![|]>() {
             let _pipe = stream.parse::<Token![|]>()?;
-            annotations.extend(parse_annotations(stream)?);
-            let annotations = Rc::from(annotations);
             let variant_name = stream.parse::<Ident>()?;
 
             if stream.peek::<Parenthesis>() {
                 let tuple_formula = parse_parenthesised!(Tuple in stream);
 
                 variants.push(NamedVariant {
-                    annotations,
                     name: variant_name,
                     variant: Variant::Tuple(tuple_formula),
                 });
@@ -813,13 +764,11 @@ impl Parser for Variants {
                 let record_formula = parse_braced!(Record in stream);
 
                 variants.push(NamedVariant {
-                    annotations,
                     name: variant_name,
                     variant: Variant::Record(record_formula),
                 });
             } else {
                 variants.push(NamedVariant {
-                    annotations,
                     name: variant_name,
                     variant: Variant::Unit,
                 });
@@ -857,7 +806,7 @@ impl Parser for Formula {
             return Ok(Formula::Record(record_formula));
         }
 
-        if stream.peek::<Token![|]>() || stream.peek::<Token![@]>() {
+        if stream.peek::<Token![|]>() {
             let variants_formula = stream.parse::<Variants>()?;
             return Ok(Formula::Variants(variants_formula));
         }
@@ -871,7 +820,6 @@ impl Parser for Formula {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Definition {
-    pub annotations: Rc<[Annotation]>,
     pub name: Ident,
     pub generics: Rc<[Ident]>,
     pub formula: Formula,
@@ -879,21 +827,12 @@ pub struct Definition {
 
 impl Peek for Definition {
     fn peek(stream: &TokenStream) -> bool {
-        stream.peek::<formula>() || stream.peek::<Token![@]>()
+        stream.peek::<formula>()
     }
 }
 
 impl Parser for Definition {
     fn parse(stream: &mut TokenStream) -> Result<Self, ParseError> {
-        let annotations = Rc::from(parse_annotations(stream)?);
-        if !stream.peek::<formula>() {
-            return Err(ParseError {
-                span: stream.span(),
-                kind: ParseErrorKind::Custom(
-                    "annotations must precede a formula definition".into(),
-                ),
-            });
-        }
         formula::parse(stream)?;
         let name = stream.parse::<Ident>()?;
         let mut generics = Vec::new();
@@ -907,7 +846,6 @@ impl Parser for Definition {
             let _semicolon = stream.parse::<Token![;]>()?;
 
             return Ok(Definition {
-                annotations,
                 name,
                 generics: Rc::from(generics),
                 formula: Formula::Unit,
@@ -919,7 +857,6 @@ impl Parser for Definition {
         let _semicolon = stream.parse::<Token![;]>()?;
 
         Ok(Definition {
-            annotations,
             name,
             generics: Rc::from(generics),
             formula,
@@ -980,7 +917,7 @@ impl Parser for Module {
         let mut definitions = Vec::new();
 
         while !stream.is_empty() {
-            if stream.peek::<Definition>() {
+            if stream.peek::<formula>() {
                 let definition = stream.parse::<Definition>()?;
                 definitions.push(definition);
             } else if stream.peek::<import>() {
@@ -1097,7 +1034,9 @@ mod tests {
     fn parse_element(source: &str) -> Result<Element, ParseError> {
         let mut stream =
             TokenStream::new(ParseStream::new(Buffer::from_string(source.to_string())));
-        stream.parse::<Element>()
+        let element = stream.parse::<Element>()?;
+        assert!(stream.is_empty(), "unexpected trailing tokens in {source}");
+        Ok(element)
     }
 
     fn parse_module(source: &str) -> Result<Module, ParseError> {
@@ -1117,7 +1056,7 @@ mod tests {
 
     #[test]
     fn test_symbol_with_path() {
-        let element = parse_element("module::Type").unwrap();
+        let element = parse_element("module.Type").unwrap();
         match element.kind {
             ElementKind::Symbol(sym) => {
                 assert_eq!(sym.name(), "Type");
@@ -1129,7 +1068,7 @@ mod tests {
 
     #[test]
     fn test_symbol_nested_path() {
-        let element = parse_element("a::b::c::Type").unwrap();
+        let element = parse_element("a.b.c.Type").unwrap();
         match element.kind {
             ElementKind::Symbol(sym) => {
                 assert_eq!(sym.name(), "Type");
@@ -1163,10 +1102,7 @@ mod tests {
                 assert_eq!(min_len, 0);
                 assert_eq!(max_len, u32::MAX);
                 assert!(!element.indirect);
-                match &element.kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                    _ => panic!("Expected Symbol"),
-                }
+                assert_eq!(element.kind, ElementKind::Builtin(Builtin::U32));
             }
             _ => panic!("Expected List"),
         }
@@ -1184,10 +1120,7 @@ mod tests {
                 assert_eq!(min_len, 10);
                 assert_eq!(max_len, 10);
                 assert!(!element.indirect);
-                match &element.kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                    _ => panic!("Expected Symbol"),
-                }
+                assert_eq!(element.kind, ElementKind::Builtin(Builtin::U32));
             }
             _ => panic!("Expected List"),
         }
@@ -1205,10 +1138,7 @@ mod tests {
                 assert_eq!(min_len, 5);
                 assert_eq!(max_len, 10);
                 assert!(!element.indirect);
-                match &element.kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                    _ => panic!("Expected Symbol"),
-                }
+                assert_eq!(element.kind, ElementKind::Builtin(Builtin::U32));
             }
             _ => panic!("Expected List"),
         }
@@ -1240,10 +1170,9 @@ mod tests {
         let element = parse_element("[[u32]]").unwrap();
         match element.kind {
             ElementKind::List(List { element, .. }) => match &element.kind {
-                ElementKind::List(List { element: inner, .. }) => match &inner.kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                    _ => panic!("Expected Symbol"),
-                },
+                ElementKind::List(List { element: inner, .. }) => {
+                    assert_eq!(inner.kind, ElementKind::Builtin(Builtin::U32))
+                }
                 _ => panic!("Expected List"),
             },
             _ => panic!("Expected List"),
@@ -1268,10 +1197,7 @@ mod tests {
             ElementKind::Tuple(Tuple { elements }) => {
                 assert_eq!(elements.len(), 1);
                 assert!(!elements[0].indirect);
-                match &elements[0].kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                    _ => panic!("Expected Symbol"),
-                }
+                assert_eq!(elements[0].kind, ElementKind::Builtin(Builtin::U32));
             }
             _ => panic!("Expected Tuple"),
         }
@@ -1286,18 +1212,9 @@ mod tests {
                 assert!(!elements[0].indirect);
                 assert!(elements[1].indirect);
                 assert!(!elements[2].indirect);
-                match &elements[0].kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                    _ => panic!("Expected Symbol"),
-                }
-                match &elements[1].kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "string"),
-                    _ => panic!("Expected Symbol"),
-                }
-                match &elements[2].kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "bool"),
-                    _ => panic!("Expected Symbol"),
-                }
+                assert_eq!(elements[0].kind, ElementKind::Builtin(Builtin::U32));
+                assert_eq!(elements[1].kind, ElementKind::Builtin(Builtin::String));
+                assert_eq!(elements[2].kind, ElementKind::Builtin(Builtin::Bool));
             }
             _ => panic!("Expected Tuple"),
         }
@@ -1339,10 +1256,7 @@ mod tests {
                 assert_eq!(fields.len(), 1);
                 assert_eq!(fields[0].name.as_str(), "x");
                 assert!(!fields[0].element.indirect);
-                match &fields[0].element.kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                    _ => panic!("Expected Symbol"),
-                }
+                assert_eq!(fields[0].element.kind, ElementKind::Builtin(Builtin::U32));
             }
             _ => panic!("Expected Record"),
         }
@@ -1400,10 +1314,7 @@ mod tests {
                     Variant::Tuple(Tuple { elements }) => {
                         assert_eq!(elements.len(), 1);
                         assert!(!elements[0].indirect);
-                        match &elements[0].kind {
-                            ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                            _ => panic!("Expected Symbol"),
-                        }
+                        assert_eq!(elements[0].kind, ElementKind::Builtin(Builtin::U32));
                     }
                     _ => panic!("Expected Tuple variant"),
                 }
@@ -1437,10 +1348,7 @@ mod tests {
                         assert_eq!(fields.len(), 1);
                         assert_eq!(fields[0].name.as_str(), "value");
                         assert!(!fields[0].element.indirect);
-                        match &fields[0].element.kind {
-                            ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                            _ => panic!("Expected Symbol"),
-                        }
+                        assert_eq!(fields[0].element.kind, ElementKind::Builtin(Builtin::U32));
                     }
                     _ => panic!("Expected Record"),
                 }
@@ -1449,10 +1357,7 @@ mod tests {
                     Variant::Tuple(Tuple { elements }) => {
                         assert_eq!(elements.len(), 1);
                         assert!(elements[0].indirect);
-                        match &elements[0].kind {
-                            ElementKind::Symbol(sym) => assert_eq!(sym.name(), "string"),
-                            _ => panic!("Expected Symbol"),
-                        }
+                        assert_eq!(elements[0].kind, ElementKind::Builtin(Builtin::String));
                     }
                     _ => panic!("Expected Tuple variant"),
                 }
@@ -1470,12 +1375,9 @@ mod tests {
             Formula::Tuple(Tuple { elements }) => {
                 assert_eq!(elements.len(), 1);
                 assert!(!elements[0].indirect);
-                match &elements[0].kind {
-                    ElementKind::Symbol(sym) => assert_eq!(sym.name(), "u32"),
-                    _ => panic!("Expected Symbol"),
-                }
+                assert_eq!(elements[0].kind, ElementKind::Builtin(Builtin::U32));
             }
-            _ => panic!("Expected Symbol"),
+            _ => panic!("Expected Tuple"),
         }
     }
 

@@ -28,33 +28,20 @@ pub fn derive_impl(
 
     tokens.extend(crate::formula::derive_impl(
         input.clone(),
-        args.formula_args(&input.generics),
+        args.formula_args(),
     )?);
 
-    let local = crate::args::local_version(&args.version, &args.versions)?;
     if args.where_clause.is_none() {
-        let fields: Vec<_> = match &input.data {
-            syn::Data::Struct(data) => data.fields.iter().collect(),
-            syn::Data::Enum(data) => data.variants.iter().flat_map(|v| v.fields.iter()).collect(),
-            syn::Data::Union(_) => Vec::new(),
-        };
         let mut generics = syn::Generics::default();
-        for field in fields {
-            if !crate::formula::needs_field_bound(&field.ty, &input.generics, &input.ident) {
-                continue;
-            }
-            let ty = &field.ty;
-            let Some(version) = crate::args::field_timeline(&field.attrs)?.version_at(local) else {
-                continue;
-            };
+        for ty in crate::formula::generic_fields(&input) {
             generics
                 .make_where_clause()
                 .predicates
-                .push(syn::parse_quote!(#ty: ::alkahest::Component<#version>));
+                .push(syn::parse_quote!(#ty: ::alkahest::Component));
         }
         args.where_clause = generics.where_clause;
     }
-    let (serialize_args, deserialize_args) = args.serialize_deserialize_args(&input.generics);
+    let (serialize_args, deserialize_args) = args.serialize_deserialize_args();
 
     tokens.extend(crate::serialize::derive_impl(
         input.clone(),

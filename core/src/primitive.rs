@@ -21,13 +21,13 @@ macro_rules! impl_primitive {
     };
 
     (! $($from:ident)* < $ty:ident < $($to:ident)*) => {
-        impl Formula<0> for $ty {
+        impl Formula for $ty {
             type StackSize<const SIZE_BYTES: usize> = ExactSize<{size_of::<$ty>()}>;
             type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
             const INHABITED: bool = true;
         }
 
-        impl Serialize<$ty, 0> for $ty {
+        impl Serialize<$ty> for $ty {
             #[inline(always)]
             fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
             where
@@ -43,7 +43,7 @@ macro_rules! impl_primitive {
         }
 
         $(
-            impl Serialize<$ty, 0> for $from {
+            impl Serialize<$ty> for $from {
             #[inline(always)]
                 fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
                 where
@@ -60,7 +60,7 @@ macro_rules! impl_primitive {
         )*
 
 
-        impl<'de> Deserialize<'de, $ty, 0> for $ty
+        impl<'de> Deserialize<'de, $ty> for $ty
         {
             #[inline(always)]
             fn deserialize<D>(mut de: D) -> Result<Self, DeserializeError>
@@ -85,7 +85,7 @@ macro_rules! impl_primitive {
         }
 
         $(
-            impl<'de> Deserialize<'de, $from, 0> for $ty
+            impl<'de> Deserialize<'de, $from> for $ty
             {
                 #[inline]
                 fn deserialize<D>(mut de: D) -> Result<Self, DeserializeError>
@@ -118,13 +118,13 @@ impl_primitive! {
     [f32 f64]
 }
 
-impl Formula<0> for bool {
+impl Formula for bool {
     type StackSize<const SIZE_BYTES: usize> = ExactSize<1>;
     type HeapSize<const SIZE_BYTES: usize> = ExactSize<0>;
     const INHABITED: bool = true;
 }
 
-impl Serialize<bool, 0> for bool {
+impl Serialize<bool> for bool {
     #[inline(always)]
     fn serialize<S>(&self, mut serializer: S) -> Result<(), S::Error>
     where
@@ -143,7 +143,7 @@ impl Serialize<bool, 0> for bool {
     }
 }
 
-impl<'de> Deserialize<'de, bool, 0> for bool {
+impl<'de> Deserialize<'de, bool> for bool {
     #[inline(always)]
     fn deserialize<D>(mut de: D) -> Result<Self, DeserializeError>
     where
